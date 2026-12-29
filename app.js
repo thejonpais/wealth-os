@@ -91,6 +91,11 @@
     p.summary.semi_liquid = Math.round(liqMap["Semi-liquid"] * 100) / 100;
     p.summary.foreign_accounts_total = Math.round(p.accounts.filter(a => a.foreign).reduce((s, a) => s + a.current_value, 0) * 100) / 100;
     p.summary.cash_runway_months = Math.round(((assetMap.Cash || 0) / monthlySpend) * 10) / 10;
+    let usCash = 0;
+    p.accounts.forEach(acc => acc.holdings.forEach(h => { if (h.asset_class === "Cash" && !acc.foreign) usCash += Number(h.value) || 0; }));
+    p.summary.cash_total = Math.round((assetMap.Cash || 0) * 100) / 100;
+    p.summary.cash_us_accessible = Math.round(usCash * 100) / 100;
+    p.summary.cash_us_accessible_runway_months = Math.round((usCash / monthlySpend) * 10) / 10;
     p.asset_classes = Object.entries(assetMap).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ asset_class: k, value: Math.round(v * 100) / 100, pct_of_nw_ex_veh: nwExVeh ? Math.round((v / nwExVeh) * 1000) / 10 : 0, pct_of_investable: investable && k !== "Real Estate Equity" ? Math.round((v / investable) * 1000) / 10 : null }));
     p.tax_buckets = Object.entries(taxMap).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ tax_bucket: k, value: Math.round(v * 100) / 100, pct_of_nw_ex_veh: nwExVeh ? Math.round((v / nwExVeh) * 1000) / 10 : 0 }));
     const totalCrypto = directCrypto + proxyCrypto;
@@ -124,7 +129,7 @@
     if (p.kids_accounts) updateKids();
     $("hero-delta-note").textContent = STATE.includeVehicles ? ("Includes " + fmtUSD(s.vehicles_total) + " in estimated vehicles · Excludes pension & unvested equity") : ("Excludes " + fmtUSD(s.vehicles_total) + " vehicles, pension & unvested equity · Debt: " + fmtUSD(s.total_debt));
     $("kpi-grid").innerHTML = '<div class="kpi"><div class="kpi-label">Investable Assets</div><div class="kpi-val">' + fmtUSD(s.investable_assets) + '</div><div class="kpi-sub">Financial portfolio' + (s.semi_liquid ? ' · incl. ' + fmtUSD(s.semi_liquid) + ' semi-liquid' : '') + '</div></div>' +
-      '<div class="kpi"><div class="kpi-label">Immediately Liquid</div><div class="kpi-val">' + fmtUSD(s.immediately_liquid) + '</div><div class="kpi-sub">Cash runway: ' + s.cash_runway_months + ' mo</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Immediately Liquid</div><div class="kpi-val">' + fmtUSD(s.immediately_liquid) + '</div><div class="kpi-sub" id="hero-runway">Total cash runway: ' + s.cash_runway_months + ' mo · US-accessible: ' + s.cash_us_accessible_runway_months + ' mo</div></div>' +
       '<div class="kpi"><div class="kpi-label">Tax-Advantaged</div><div class="kpi-val">' + fmtUSD(s.tax_advantaged) + '</div><div class="kpi-sub">Roth, HSA, 529, Ret.</div></div>' +
       '<div class="kpi"><div class="kpi-label">Real Estate Equity</div><div class="kpi-val">' + fmtUSD(s.real_estate_equity) + '</div><div class="kpi-sub">Illiquid · ' + fmtUSD(s.total_debt) + " debt</div></div>";
   }
@@ -754,18 +759,22 @@
   function protectionCardsHtml() {
     const p=STATE.payload.portfolio,cfg=p.cash_reserve_config;
     if(!cfg)return '';
-    let total=0,domestic=0;
+    let total=0;
+    let us=0;
     p.accounts.forEach(a=>a.holdings.forEach(h=>{
-      if(h.asset_class==='Cash'){const v=Number(h.value)||0;total+=v;if(!a.foreign&&h.ticker!==cfg.stable_ticker)domestic+=v;}
+      if(h.asset_class==='Cash'){const v=Number(h.value)||0;total+=v;if(!a.foreign)us+=v;}
     }));
     const monthly=(p.owner_profile&&p.owner_profile.monthly_expenses&&p.owner_profile.monthly_expenses.total)||0;
+    const measured=cfg.basis==='us_accessible'?us:total;
+    const status=measured<monthly*6?'Below minimum':measured<monthly*12?'Minimum met; below ideal':'Fully funded';
     const rows=cfg.targets.map(x=>{
-      const pct=x.amount?Math.min(100,total/x.amount*100):0;
-      return '<tr><td>'+esc(x.label)+' ('+fmtUSD(x.amount)+')<div style="height:6px;background:rgba(255,255,255,.1);border-radius:4px;margin-top:5px"><div style="height:6px;width:'+pct.toFixed(1)+'%;background:#5eead4;border-radius:4px"></div></div></td><td class="num">'+pct.toFixed(1)+'%</td><td class="num">'+(total>=x.amount?'Funded':fmtUSD(x.amount-total)+' to go')+'</td></tr>';
+      const pct=x.amount?Math.min(100,measured/x.amount*100):0;
+      const color=measured>=x.amount?'#5eead4':'#fbbf24';
+      return '<tr><td>'+esc(x.label)+' ('+fmtUSD(x.amount)+')<div style="height:6px;background:rgba(255,255,255,.1);border-radius:4px;margin-top:5px"><div style="height:6px;width:'+pct.toFixed(1)+'%;background:'+color+';border-radius:4px"></div></div></td><td class="num">'+pct.toFixed(1)+'%</td><td class="num">'+(measured>=x.amount?'Funded':fmtUSD(x.amount-measured)+' to go')+'</td></tr>';
     }).join('');
-    let out='<div class="card" id="cash-reserve"><h2>'+esc(cfg.title)+' <span class="badge">'+fmtUSD(total)+'</span></h2><p class="muted">'+
-      (monthly?(total/monthly).toFixed(1)+' months of spending at '+fmtUSD(monthly)+'/month. Domestic bank and brokerage cash: '+fmtUSD(domestic)+' ('+(domestic/monthly).toFixed(1)+' months). ':'')+
-      esc(cfg.note)+'</p><table class="table-mini"><tbody>'+rows+'</tbody></table></div>';
+    let out='<div class="card" id="cash-reserve"><h2>'+esc(cfg.title)+' <span class="badge">'+fmtUSD(total)+'</span>'+(monthly?' <span class="badge" id="cash-reserve-status">'+status+'</span>':'')+'</h2>'+
+      (monthly?'<div class="kpi-grid"><div class="kpi"><div class="kpi-label">Total cash runway</div><div class="kpi-val" id="cash-total-runway">'+(total/monthly).toFixed(1)+' mo</div><div class="kpi-sub">'+fmtUSD(total)+' total cash</div></div><div class="kpi"><div class="kpi-label">US-accessible cash runway</div><div class="kpi-val" id="cash-us-runway">'+(us/monthly).toFixed(1)+' mo</div><div class="kpi-sub">'+fmtUSD(us)+' US-accessible cash</div></div></div>':'')+
+      '<p class="muted">'+(monthly?'Runway is based on '+fmtUSD(monthly)+'/month of spending. ':'')+esc(cfg.note)+'</p><table class="table-mini"><tbody>'+rows+'</tbody></table></div>';
     if(p.insurance){
       const i=p.insurance;
       out+='<div class="card" id="insurance-card"><h2>Insurance &amp; Retirement Contributions</h2><p class="muted"><strong>'+esc(i.group_life_assumption)+'</strong><br>'+esc(i.group_ltd)+'. '+esc(i.notes)+'</p><p class="muted">'+esc(i.recommendation)+'</p>'+
