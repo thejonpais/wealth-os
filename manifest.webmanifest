@@ -1,0 +1,9 @@
+{
+  "name": "Wealth OS",
+  "short_name": "Wealth OS",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#0b1020",
+  "theme_color": "#0b1020",
+  "description": "Encrypted personal net worth dashboard and AI advisor swarm."
+}

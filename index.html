@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Wealth OS</title>
+  <meta name="theme-color" content="#0b1020">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='88'>🏛️</text></svg>">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="lock-screen" class="lock-wrap">
+    <div class="lock-card">
+      <div class="lock-icon">🏛️</div>
+      <h1>Wealth OS</h1>
+      <p class="lock-sub">Client-side encrypted net worth dashboard &amp; AI advisor swarm. Enter your passphrase to decrypt your vault locally in this browser.</p>
+      <form id="unlock-form" autocomplete="off">
+        <div class="input-row">
+          <input id="passphrase-input" type="password" placeholder="Vault passphrase" autocomplete="current-password" required autofocus>
+          <button type="button" id="toggle-vis" class="btn-ghost" aria-label="Show or hide passphrase">Show</button>
+        </div>
+        <button type="submit" id="unlock-btn" class="btn-primary">Unlock Vault</button>
+      </form>
+      <div id="lock-status" class="lock-status" role="status" aria-live="polite"></div>
+      <div class="lock-meta">AES-256-GCM · PBKDF2-SHA256 (600,000 iterations) · Zero plaintext stored in repo</div>
+    </div>
+  </div>
+
+  <div id="app-shell" class="app-shell hidden">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-ico">🏛️</span>
+        <div>
+          <div class="brand-title">Wealth OS</div>
+          <div id="asof-label" class="brand-sub">Decrypted locally</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a class="btn-chip" href="https://thejonpais.github.io/" title="Back to App Hub">Hub</a>
+        <button id="lock-btn" class="btn-chip btn-danger-soft" type="button">Lock</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <section class="hero-card">
+        <div class="hero-top">
+          <div>
+            <div class="eyebrow">Total Net Worth</div>
+            <div id="hero-nw" class="hero-value">$0</div>
+            <div id="hero-delta-note" class="hero-note"></div>
+          </div>
+          <div class="pill-toggle" role="group" aria-label="Vehicle inclusion toggle">
+            <button type="button" id="veh-excl" class="pill active">Excl. Vehicles</button>
+            <button type="button" id="veh-incl" class="pill">Incl. Vehicles</button>
+          </div>
+        </div>
+        <div id="kpi-grid" class="kpi-grid"></div>
+      </section>
+
+      <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+        <button class="tab active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
+        <button class="tab" data-tab="accounts" role="tab" aria-selected="false">Accounts</button>
+        <button class="tab" data-tab="concentration" role="tab" aria-selected="false">Risk &amp; Exposure</button>
+        <button class="tab" data-tab="advisor" role="tab" aria-selected="false">Advisor Swarm</button>
+        <button class="tab" data-tab="editor" role="tab" aria-selected="false">Edit &amp; Export</button>
+      </nav>
+
+      <section id="tab-overview" class="tab-panel active"></section>
+      <section id="tab-accounts" class="tab-panel"></section>
+      <section id="tab-concentration" class="tab-panel"></section>
+      <section id="tab-advisor" class="tab-panel"></section>
+      <section id="tab-editor" class="tab-panel"></section>
+    </main>
+
+    <footer class="app-footer">
+      Research &amp; educational dashboard only — not personalized licensed financial, tax, or legal advice.
+    </footer>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,265 @@
+(() => {
+  "use strict";
+  const SESSION_KEY_ID = "wealth_os_session_key_v1";
+  const VAULT_URL = "data/vault.enc.json";
+  const PALETTE = ["#5eead4","#60a5fa","#fbbf24","#c084fc","#f87171","#34d399","#fb923c","#38bdf8","#a3e635","#e879f9"];
+  const STATE = { vaultMeta: null, payload: null, includeVehicles: false, activeTab: "overview", passphraseInMemory: null };
+  const $ = (id) => document.getElementById(id);
+  const fmtUSD = (n) => (n === null || n === undefined || Number.isNaN(Number(n))) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(n));
+  const fmtUSD2 = (n) => (n === null || n === undefined || Number.isNaN(Number(n))) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(n));
+  const esc = (s) => String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+  function b64ToBytes(b64) { const bin = atob(b64); const out = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+  function bytesToB64(bytes) { let bin = ""; for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]); return btoa(bin); }
+  async function deriveAesKey(passphrase, saltBytes, iterations) {
+    const baseKey = await crypto.subtle.importKey("raw", new TextEncoder().encode(passphrase), { name: "PBKDF2" }, false, ["deriveKey"]);
+    return crypto.subtle.deriveKey({ name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" }, baseKey, { name: "AES-GCM", length: 256 }, true, ["decrypt", "encrypt"]);
+  }
+  async function importRawAesKey(rawB64) {
+    return crypto.subtle.importKey("raw", b64ToBytes(rawB64), { name: "AES-GCM" }, false, ["decrypt"]);
+  }
+  async function decryptVaultWithKey(vault, cryptoKey) {
+    const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(vault.iv_b64) }, cryptoKey, b64ToBytes(vault.ciphertext_b64));
+    return JSON.parse(new TextDecoder().decode(plainBuf));
+  }
+  async function encryptPayload(payloadObj, passphrase, iterations = 600000) {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveAesKey(passphrase, salt, iterations);
+    const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(JSON.stringify(payloadObj)));
+    return { version: 1, alg: "AES-256-GCM", kdf: "PBKDF2-SHA256", iterations, salt_b64: bytesToB64(salt), iv_b64: bytesToB64(iv), ciphertext_b64: bytesToB64(new Uint8Array(ctBuf)), updated_at_et: new Date().toLocaleString("en-US", { timeZone: "America/New_York" }) + " ET" };
+  }
+  async function fetchVault() {
+    const res = await fetch(VAULT_URL + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) throw new Error("Vault file not found (HTTP " + res.status + ").");
+    return res.json();
+  }
+  function setStatus(msg, isError = false) {
+    const el = $("lock-status");
+    el.textContent = msg;
+    el.className = "lock-status" + (isError ? " error" : "");
+  }
+  function lockVault() {
+    sessionStorage.removeItem(SESSION_KEY_ID);
+    STATE.payload = null;
+    STATE.passphraseInMemory = null;
+    $("app-shell").classList.add("hidden");
+    $("lock-screen").classList.remove("hidden");
+    $("passphrase-input").value = "";
+    setStatus("Vault locked.");
+  }
+  function showApp() {
+    $("lock-screen").classList.add("hidden");
+    $("app-shell").classList.remove("hidden");
+    renderAll();
+  }
+  function recomputePortfolio() {
+    const p = STATE.payload.portfolio;
+    const assetMap = {}, taxMap = {}, liqMap = { Liquid: 0, "Tax-Advantaged": 0, Illiquid: 0 };
+    let directCrypto = 0, proxyCrypto = 0, jjDirect = 0;
+    const cryptoItems = [];
+    for (const acc of p.accounts) {
+      let accSum = 0;
+      for (const h of acc.holdings) {
+        const val = Number(h.value) || 0;
+        accSum += val;
+        assetMap[h.asset_class] = (assetMap[h.asset_class] || 0) + val;
+        if (h.crypto_proxy) {
+          const isDirect = acc.tax_bucket === "Taxable" && (h.asset_class === "Bitcoin" || h.asset_class === "Other Crypto");
+          if (isDirect) directCrypto += val; else proxyCrypto += val;
+          cryptoItems.push({ account: acc.name, name: h.name, ticker: h.ticker, kind: isDirect ? "Direct" : "Roth Proxy / ETF", crypto_kind: h.crypto_kind || h.asset_class, value: val });
+        }
+        if (h.jj_exposure) jjDirect += val;
+      }
+      acc.current_value = Math.round(accSum * 100) / 100;
+      acc.delta_vs_sep = Math.round((acc.current_value - (Number(acc.balance_sep_2026) || 0)) * 100) / 100;
+      taxMap[acc.tax_bucket] = (taxMap[acc.tax_bucket] || 0) + acc.current_value;
+      liqMap[acc.liquidity] = (liqMap[acc.liquidity] || 0) + acc.current_value;
+    }
+    const vehTotal = (p.vehicles || []).reduce((s, v) => s + (Number(v.estimated_value) || 0), 0);
+    const investable = liqMap.Liquid + liqMap["Tax-Advantaged"];
+    const reEq = liqMap.Illiquid;
+    const nwExVeh = investable + reEq;
+    const nwInclVeh = nwExVeh + vehTotal;
+    const monthlySpend = (p.owner_profile && p.owner_profile.monthly_expenses && p.owner_profile.monthly_expenses.total) || 12400;
+    p.summary.net_worth_ex_vehicles = Math.round(nwExVeh * 100) / 100;
+    p.summary.net_worth_incl_vehicles = Math.round(nwInclVeh * 100) / 100;
+    p.summary.vehicles_total = Math.round(vehTotal * 100) / 100;
+    p.summary.investable_assets = Math.round(investable * 100) / 100;
+    p.summary.immediately_liquid = Math.round(liqMap.Liquid * 100) / 100;
+    p.summary.tax_advantaged = Math.round(liqMap["Tax-Advantaged"] * 100) / 100;
+    p.summary.real_estate_equity = Math.round(reEq * 100) / 100;
+    p.summary.cash_runway_months = Math.round(((assetMap.Cash || 0) / monthlySpend) * 10) / 10;
+    p.asset_classes = Object.entries(assetMap).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ asset_class: k, value: Math.round(v * 100) / 100, pct_of_nw_ex_veh: nwExVeh ? Math.round((v / nwExVeh) * 1000) / 10 : 0, pct_of_investable: investable && k !== "Real Estate Equity" ? Math.round((v / investable) * 1000) / 10 : null }));
+    p.tax_buckets = Object.entries(taxMap).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ tax_bucket: k, value: Math.round(v * 100) / 100, pct_of_nw_ex_veh: nwExVeh ? Math.round((v / nwExVeh) * 1000) / 10 : 0 }));
+    const totalCrypto = directCrypto + proxyCrypto;
+    p.concentration.crypto_lookthrough = { direct_crypto: Math.round(directCrypto * 100) / 100, equity_etf_proxies: Math.round(proxyCrypto * 100) / 100, total_lookthrough: Math.round(totalCrypto * 100) / 100, pct_of_investable: investable ? Math.round((totalCrypto / investable) * 1000) / 10 : 0, pct_of_nw_ex_veh: nwExVeh ? Math.round((totalCrypto / nwExVeh) * 1000) / 10 : 0, items: cryptoItems.sort((a, b) => b.value - a.value) };
+    p.concentration.jj_exposure.direct_401k_stock = Math.round(jjDirect * 100) / 100;
+    p.concentration.jj_exposure.pct_of_investable = investable ? Math.round((jjDirect / investable) * 1000) / 10 : 0;
+  }
+  function renderDonut(items, labelKey, valueKey, centerTop, centerBottom) {
+    const total = items.reduce((s, x) => s + (Number(x[valueKey]) || 0), 0) || 1;
+    const r = 64, c = 2 * Math.PI * r;
+    let offset = 0;
+    const segs = items.map((it, idx) => {
+      const val = Number(it[valueKey]) || 0;
+      const dash = (val / total) * c;
+      const color = PALETTE[idx % PALETTE.length];
+      const seg = '<circle cx="85" cy="85" r="' + r + '" fill="none" stroke="' + color + '" stroke-width="22" stroke-dasharray="' + dash.toFixed(2) + " " + (c - dash).toFixed(2) + '" stroke-dashoffset="' + (-offset).toFixed(2) + '" transform="rotate(-90 85 85)"/>';
+      offset += dash;
+      return { seg, color, label: it[labelKey], val, pct: ((val / total) * 100).toFixed(1) };
+    });
+    const svg = '<svg class="donut-svg" viewBox="0 0 170 170" aria-hidden="true"><circle cx="85" cy="85" r="' + r + '" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="22"/>' + segs.map((s) => s.seg).join("") + '<text x="85" y="80" text-anchor="middle" fill="#9aa7c7" font-size="11" font-weight="600">' + esc(centerTop) + '</text><text x="85" y="100" text-anchor="middle" fill="#eef2ff" font-size="15" font-weight="800">' + esc(centerBottom) + "</text></svg>";
+    const legend = segs.map((s) => '<div class="legend-row"><div class="legend-left"><span class="dot" style="background:' + s.color + '"></span><span class="legend-name">' + esc(s.label) + '</span></div><div class="legend-right">' + fmtUSD(s.val) + '<span class="legend-pct">' + s.pct + "%</span></div></div>").join("");
+    return '<div class="chart-wrap">' + svg + '<div class="legend">' + legend + "</div></div>";
+  }
+  function renderHero() {
+    const p = STATE.payload.portfolio, s = p.summary;
+    const nw = STATE.includeVehicles ? s.net_worth_incl_vehicles : s.net_worth_ex_vehicles;
+    $("asof-label").textContent = "As of " + (p.generated_at_et || p.as_of);
+    $("hero-nw").textContent = fmtUSD(nw);
+    $("hero-delta-note").textContent = STATE.includeVehicles ? ("Includes " + fmtUSD(s.vehicles_total) + " in estimated vehicles · Excludes pension & unvested equity") : ("Excludes " + fmtUSD(s.vehicles_total) + " vehicles, pension & unvested equity · Debt: " + fmtUSD(s.total_debt));
+    $("kpi-grid").innerHTML = '<div class="kpi"><div class="kpi-label">Investable Assets</div><div class="kpi-val">' + fmtUSD(s.investable_assets) + '</div><div class="kpi-sub">Financial portfolio</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Immediately Liquid</div><div class="kpi-val">' + fmtUSD(s.immediately_liquid) + '</div><div class="kpi-sub">Cash runway: ' + s.cash_runway_months + ' mo</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Tax-Advantaged</div><div class="kpi-val">' + fmtUSD(s.tax_advantaged) + '</div><div class="kpi-sub">Roth, HSA, 529, Ret.</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Real Estate Equity</div><div class="kpi-val">' + fmtUSD(s.real_estate_equity) + '</div><div class="kpi-sub">Illiquid · ' + fmtUSD(s.total_debt) + " debt</div></div>";
+  }
+  function renderOverview() {
+    const p = STATE.payload.portfolio;
+    const off = p.off_balance_sheet || {}, pen = off.pension || {}, unv = off.unvested_equity || {};
+    const acHtml = renderDonut(p.asset_classes, "asset_class", "value", "Ex-Vehicles", fmtUSD(p.summary.net_worth_ex_vehicles));
+    const tbHtml = renderDonut(p.tax_buckets, "tax_bucket", "value", "Tax Buckets", fmtUSD(p.summary.net_worth_ex_vehicles));
+    const vehRows = (p.vehicles || []).map((v) => '<tr><td><strong>' + esc(v.name) + '</strong><div class="muted" style="font-size:11px">' + esc(v.source) + '</div></td><td class="num"><strong>' + fmtUSD(v.estimated_value) + "</strong></td></tr>").join("");
+    const unvText = Number(unv.estimated_value) > 0 ? ("<strong>" + fmtUSD(unv.estimated_value) + "</strong> (" + (unv.rsu_shares || 0) + " RSUs, " + (unv.option_shares || 0) + " options @ $" + (unv.option_strike || 0) + " strike)") : esc(unv.status || "Quantity unknown — fill in Edit & Export tab");
+    $("tab-overview").innerHTML = '<div class="grid-2"><div class="card"><h2>By Asset Class <span class="badge">' + p.asset_classes.length + " classes</span></h2>" + acHtml + '</div><div class="card"><h2>By Tax Bucket <span class="badge">' + p.tax_buckets.length + " buckets</span></h2>" + tbHtml + "</div></div>" +
+      '<div class="grid-2"><div class="card"><h2>Off-Balance-Sheet &amp; Future <span class="badge">Excluded from NW</span></h2><div style="margin-bottom:12px"><h3>' + esc(pen.name || "Defined-Benefit Pension") + '</h3><div class="muted"><strong>' + fmtUSD(pen.monthly_benefit_at_55) + "/mo</strong> (" + fmtUSD(pen.annual_benefit_at_55) + "/yr) starting at age " + esc(pen.start_age) + " (" + esc(pen.start_year) + ").<br>" + esc(pen.additional_accrual) + '<br><span style="opacity:.85">' + esc(pen.illustrative_pv_range) + '</span></div></div><div style="padding-top:10px;border-top:1px solid var(--border)"><h3>' + esc(unv.name || "Unvested Equity Comp") + ' <span class="badge badge-med">Vests ' + esc(unv.vesting_date || "Feb 2027") + '</span></h3><div class="muted">' + unvText + "</div></div></div>" +
+      '<div class="card"><h2>Depreciating Assets (Vehicles) <span class="badge">Est. ' + fmtUSD(p.summary.vehicles_total) + '</span></h2><p class="muted" style="margin-top:0">Private-party estimates (mileage unknown). Use the top toggle to view Net Worth with or without vehicles.</p><table class="table-mini"><thead><tr><th>Vehicle</th><th class="num">Est. Value</th></tr></thead><tbody>' + vehRows + "</tbody></table></div></div>";
+  }
+  function renderAccounts() {
+    const p = STATE.payload.portfolio;
+    const cards = p.accounts.slice().sort((a, b) => b.current_value - a.current_value).map((a) => {
+      const delta = Number(a.delta_vs_sep) || 0;
+      const deltaHtml = Math.abs(delta) >= 1 ? ('<div class="acc-delta ' + (delta >= 0 ? "pos" : "neg") + '">' + (delta >= 0 ? "+" : "") + fmtUSD(delta) + " vs prior</div>") : '<div class="acc-delta muted">Baseline</div>';
+      const isLive = String(a.source).toLowerCase().includes("live") || String(a.source).toLowerCase().includes("repriced");
+      const hRows = a.holdings.map((h) => "<tr><td><strong>" + esc(h.name) + "</strong> " + (h.ticker ? '<span class="badge">' + esc(h.ticker) + "</span>" : "") + "</td><td>" + esc(h.asset_class) + '</td><td class="num">' + (h.live_price ? fmtUSD2(h.live_price) : "—") + '</td><td class="num"><strong>' + fmtUSD(h.value) + "</strong></td></tr>").join("");
+      return '<div class="acc-item" data-acc="' + esc(a.id) + '"><button class="acc-head" type="button"><div><div class="acc-name">' + esc(a.name) + '</div><div class="acc-meta"><span class="badge">' + esc(a.tax_bucket) + '</span><span class="badge">' + esc(a.liquidity) + "</span>" + (isLive ? '<span class="badge badge-live">Live / Repriced</span>' : '<span class="badge">As of ' + esc(a.as_of) + "</span>") + '</div></div><div><div class="acc-val">' + fmtUSD(a.current_value) + "</div>" + deltaHtml + '</div></button><div class="acc-body"><p class="muted" style="margin:10px 0 6px"><strong>Source:</strong> ' + esc(a.source) + "</p>" + (a.notes ? '<p class="muted" style="margin:0 0 8px">' + esc(a.notes) + "</p>" : "") + '<table class="table-mini"><thead><tr><th>Holding</th><th>Asset Class</th><th class="num">Live Px</th><th class="num">Value</th></tr></thead><tbody>' + hRows + "</tbody></table></div></div>";
+    }).join("");
+    $("tab-accounts").innerHTML = '<div class="card"><h2>All Accounts (' + p.accounts.length + ') <span class="badge">Tap to expand holdings</span></h2>' + cards + "</div>";
+    $("tab-accounts").querySelectorAll(".acc-head").forEach((btn) => btn.addEventListener("click", () => btn.closest(".acc-item").classList.toggle("open")));
+  }
+  function renderConcentration() {
+    const p = STATE.payload.portfolio, c = p.concentration.crypto_lookthrough, jj = p.concentration.jj_exposure;
+    const unv = (p.off_balance_sheet && p.off_balance_sheet.unvested_equity) || {};
+    const directPct = c.total_lookthrough ? (c.direct_crypto / c.total_lookthrough) * 100 : 0;
+    const proxyPct = 100 - directPct;
+    const cRows = c.items.map((x) => "<tr><td><strong>" + esc(x.name) + '</strong> <span class="badge">' + esc(x.ticker) + "</span></td><td>" + esc(x.account) + "</td><td>" + esc(x.kind) + '</td><td class="num"><strong>' + fmtUSD(x.value) + "</strong></td></tr>").join("");
+    const gapItems = (p.data_gaps || []).map((g) => '<li style="margin-bottom:6px">' + esc(g) + "</li>").join("");
+    $("tab-concentration").innerHTML = '<div class="card"><h2>Look-Through Crypto Exposure <span class="badge badge-high">' + c.pct_of_investable + "% of Investable · " + c.pct_of_nw_ex_veh + '% of NW</span></h2><p class="muted" style="margin-top:0">Combines direct spot holdings with Roth IRA crypto ETF &amp; equity proxies.</p><div class="kpi-grid" style="margin-bottom:10px"><div class="kpi"><div class="kpi-label">Total Look-Through</div><div class="kpi-val">' + fmtUSD(c.total_lookthrough) + '</div></div><div class="kpi"><div class="kpi-label">Direct Spot</div><div class="kpi-val">' + fmtUSD(c.direct_crypto) + '</div></div><div class="kpi"><div class="kpi-label">Roth ETF / Equity Proxies</div><div class="kpi-val">' + fmtUSD(c.equity_etf_proxies) + '</div></div><div class="kpi"><div class="kpi-label">Share of Investable</div><div class="kpi-val">' + c.pct_of_investable + '%</div></div></div><div class="bar-track"><div class="bar-seg" style="width:' + directPct.toFixed(1) + '%;background:#fbbf24"></div><div class="bar-seg" style="width:' + proxyPct.toFixed(1) + '%;background:#c084fc"></div></div><div class="muted" style="font-size:11px;margin-bottom:10px">Gold = Direct Spot (' + directPct.toFixed(0) + "%) · Purple = Roth Proxies (" + proxyPct.toFixed(0) + '%)</div><table class="table-mini"><thead><tr><th>Position</th><th>Account</th><th>Type</th><th class="num">Value</th></tr></thead><tbody>' + cRows + "</tbody></table></div>" +
+      '<div class="card"><h2>Single-Employer Concentration <span class="badge badge-med">' + jj.pct_of_investable + '% Direct Investable + Human Capital + Pension</span></h2><div class="kpi-grid"><div class="kpi"><div class="kpi-label">401(k) Employer Stock</div><div class="kpi-val">' + fmtUSD(jj.direct_401k_stock) + '</div><div class="kpi-sub">' + jj.pct_of_investable + '% of investable</div></div><div class="kpi"><div class="kpi-label">Unvested Equity</div><div class="kpi-val">' + (Number(unv.estimated_value) > 0 ? fmtUSD(unv.estimated_value) : "TBD") + '</div><div class="kpi-sub">Vests ' + esc(unv.vesting_date || "Feb 2027") + '</div></div><div class="kpi"><div class="kpi-label">Human Capital</div><div class="kpi-val">~100%</div><div class="kpi-sub">' + esc(jj.human_capital) + '</div></div><div class="kpi"><div class="kpi-label">Future Pension</div><div class="kpi-val">Age 55</div><div class="kpi-sub">' + esc(jj.pension_dependency) + "</div></div></div></div>" +
+      '<div class="card"><h2>Data Provenance &amp; Known Gaps</h2><ul class="muted" style="padding-left:18px;margin:0">' + gapItems + "</ul></div>";
+  }
+  function renderAdvisor() {
+    const sw = STATE.payload.swarm_report, syn = sw.synthesis, st = sw.run_stats;
+    const recsHtml = syn.top_recommendations.map((r) => {
+      const pCls = r.priority === "High" ? "badge-high" : r.priority === "Medium" ? "badge-med" : "badge-low";
+      return '<div class="rec-card"><div class="rec-head"><div class="rec-title">#' + r.rank + " · " + esc(r.title) + '</div><div style="display:flex;gap:6px;flex-wrap:wrap"><span class="badge ' + pCls + '">' + esc(r.priority) + '</span><span class="badge">' + esc(r.category) + '</span></div></div><p style="margin:6px 0;font-size:13.5px;line-height:1.5"><strong>Action:</strong> ' + esc(r.action) + '</p><p class="muted" style="margin:4px 0"><strong>Why:</strong> ' + esc(r.rationale) + '</p><div class="rec-impact"><strong>Estimated Impact:</strong> ' + esc(r.estimated_dollar_impact) + '</div><div class="rec-advisors"><span><strong>For:</strong> ' + esc((r.supporting_advisors || []).join(", ")) + "</span>" + (r.dissenting_advisors && r.dissenting_advisors.length ? "<span>· <strong>Dissent:</strong> " + esc(r.dissenting_advisors.join(", ")) + "</span>" : "") + "</div></div>";
+    }).join("");
+    const disHtml = syn.advisor_disagreements.map((d) => '<div class="disagree-card"><h3>' + esc(d.topic) + '</h3><div class="disagree-sides"><div class="side-box"><strong>Camp A:</strong> ' + esc(d.side_a) + '</div><div class="side-box"><strong>Camp B:</strong> ' + esc(d.side_b) + '</div></div><div class="muted"><strong>Practical Tiebreaker:</strong> ' + esc(d.practical_tiebreaker) + "</div></div>").join("");
+    const personasHtml = sw.personas.map((a) => {
+      const aRecs = a.recommendations.map((r) => '<li style="margin-bottom:6px"><strong>[' + esc(r.priority) + "] " + esc(r.title) + ":</strong> " + esc(r.action) + ' <span class="muted">(' + esc(r.estimated_impact) + ")</span></li>").join("");
+      return '<div class="acc-item"><button class="acc-head" type="button"><div><div class="acc-name">' + esc(a.name) + '</div><div class="acc-meta"><span>' + esc(a.headline_verdict) + '</span></div></div><div class="acc-val" style="color:var(--accent)">' + Number(a.score_out_of_10).toFixed(1) + '/10</div></button><div class="acc-body"><p class="muted" style="margin:10px 0 6px"><strong>Strengths:</strong> ' + esc(a.key_strengths.join(" · ")) + '</p><p class="muted" style="margin:0 0 8px"><strong>Risks:</strong> ' + esc(a.key_risks.join(" · ")) + '</p><ul style="padding-left:18px;margin:0 0 8px;font-size:12.5px;line-height:1.45">' + aRecs + '</ul><p class="muted" style="margin:0"><strong>Watchout:</strong> ' + esc(a.contrarian_or_watchout) + "</p></div></div>";
+    }).join("");
+    $("tab-advisor").innerHTML = '<div class="disclaimer-box">' + esc(sw.disclaimer) + '</div><div class="card"><h2>CIO Swarm Synthesis <span class="badge badge-live">Health Score: ' + Number(syn.overall_health_score).toFixed(1) + ' / 10</span></h2><p style="margin:0 0 10px;font-size:14px;line-height:1.55">' + esc(syn.executive_summary) + '</p><div class="muted" style="font-size:11px">' + st.personas_run + " specialist advisors + synthesizer · Model: " + esc(sw.model) + " · Run cost: $" + Number(st.cost_usd).toFixed(4) + " · Generated: " + esc(sw.generated_at_et) + '</div></div><div class="card"><h2>What To Do Differently (Ranked) <span class="badge">' + syn.top_recommendations.length + " actions</span></h2>" + recsHtml + '</div><div class="card"><h2>Where The Advisors Disagree</h2>' + disHtml + '</div><div class="card"><h2>Individual Advisor Panel (' + sw.personas.length + ') <span class="badge">Tap to expand</span></h2>' + personasHtml + "</div>";
+    $("tab-advisor").querySelectorAll(".acc-head").forEach((btn) => btn.addEventListener("click", () => btn.closest(".acc-item").classList.toggle("open")));
+  }
+  function renderEditor() {
+    const p = STATE.payload.portfolio;
+    const unv = (p.off_balance_sheet && p.off_balance_sheet.unvested_equity) || {};
+    const btcAcc = p.accounts.find((a) => a.id === "bitcoin-spot");
+    const btcQty = (btcAcc && btcAcc.holdings && btcAcc.holdings[0] && btcAcc.holdings[0].quantity) || 0;
+    const btcPx = (btcAcc && btcAcc.holdings && btcAcc.holdings[0] && btcAcc.holdings[0].live_price) || (p.live_quotes && p.live_quotes["BTC-USD"] && p.live_quotes["BTC-USD"].price) || 0;
+    const empPx = (p.live_quotes && p.live_quotes["JNJ"] && p.live_quotes["JNJ"].price) || 0;
+    const accRows = p.accounts.filter((a) => a.id !== "bitcoin-spot").map((a) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(a.name) + '</div><div class="muted" style="font-size:11px">' + esc(a.tax_bucket) + " · current " + fmtUSD(a.current_value) + '</div></div><input type="number" step="100" data-edit-acc="' + esc(a.id) + '" value="' + Math.round(a.current_value) + '"></div>').join("");
+    const vehRows = (p.vehicles || []).map((v) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(v.name) + '</div><div class="muted" style="font-size:11px">Estimated private-party value</div></div><input type="number" step="250" data-edit-veh="' + esc(v.id) + '" value="' + Math.round(v.estimated_value) + '"></div>').join("");
+    $("tab-editor").innerHTML = '<div class="card"><h2>Update Balances &amp; Re-Encrypt Vault</h2><p class="muted" style="margin-top:0">Edit any balance, BTC quantity, vehicle estimate, or unvested equity grant. Apply to recalculate live, then export a freshly encrypted <code>vault.enc.json</code>.</p><h3 style="margin-top:14px">Bitcoin Quantity (Live @ ' + fmtUSD2(btcPx) + ')</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">BTC Holdings (Exact Qty)</div><div class="muted" style="font-size:11px">Multiplied by live BTC-USD</div></div><input type="number" step="0.01" id="edit-btc-qty" value="' + btcQty + '"></div><h3 style="margin-top:16px">Unvested Equity Comp (Excluded from Current NW)</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">RSU Shares</div><div class="muted" style="font-size:11px">Valued at live share price (' + fmtUSD2(empPx) + ')</div></div><input type="number" step="1" id="edit-rsu-shares" value="' + (unv.rsu_shares || 0) + '"></div><div class="edit-row"><div><div style="font-weight:700;font-size:13px">Option Shares</div><div class="muted" style="font-size:11px">In-the-money spread vs strike</div></div><input type="number" step="1" id="edit-opt-shares" value="' + (unv.option_shares || 0) + '"></div><div class="edit-row"><div><div style="font-weight:700;font-size:13px">Option Strike Price ($)</div><div class="muted" style="font-size:11px">Grant strike per share</div></div><input type="number" step="0.5" id="edit-opt-strike" value="' + (unv.option_strike || 0) + '"></div><h3 style="margin-top:16px">Account Balances ($)</h3>' + accRows + '<h3 style="margin-top:16px">Vehicles ($)</h3>' + vehRows + '<div class="edit-actions"><button type="button" id="apply-edits-btn" class="btn-primary">Apply Changes Locally</button><button type="button" id="export-vault-btn" class="btn-ghost" style="padding:13px 16px;color:var(--accent);border-color:rgba(94,234,212,0.4)">Export Encrypted vault.enc.json</button></div><div id="edit-status" class="lock-status" style="text-align:left"></div></div>';
+    $("apply-edits-btn").addEventListener("click", () => {
+      const qty = parseFloat($("edit-btc-qty").value) || 0;
+      if (btcAcc && btcAcc.holdings[0]) { btcAcc.holdings[0].quantity = qty; btcAcc.holdings[0].value = Math.round(qty * btcPx * 100) / 100; btcAcc.source = "Updated in-app (" + qty + " BTC @ live " + fmtUSD2(btcPx) + ")"; }
+      $("tab-editor").querySelectorAll("[data-edit-acc]").forEach((inp) => {
+        const acc = p.accounts.find((a) => a.id === inp.getAttribute("data-edit-acc"));
+        if (!acc) return;
+        const newVal = Math.max(0, parseFloat(inp.value) || 0);
+        const oldTotal = acc.holdings.reduce((s, h) => s + (Number(h.value) || 0), 0);
+        if (oldTotal > 0) { const ratio = newVal / oldTotal; acc.holdings.forEach((h) => { h.value = Math.round(h.value * ratio * 100) / 100; }); }
+        else if (acc.holdings[0]) acc.holdings[0].value = newVal;
+        acc.source = "Updated in-app (" + new Date().toLocaleDateString() + ")";
+      });
+      $("tab-editor").querySelectorAll("[data-edit-veh]").forEach((inp) => {
+        const v = (p.vehicles || []).find((x) => x.id === inp.getAttribute("data-edit-veh"));
+        if (v) v.estimated_value = Math.max(0, parseFloat(inp.value) || 0);
+      });
+      const rsu = Math.max(0, parseFloat($("edit-rsu-shares").value) || 0);
+      const opt = Math.max(0, parseFloat($("edit-opt-shares").value) || 0);
+      const strike = Math.max(0, parseFloat($("edit-opt-strike").value) || 0);
+      const estUnv = rsu * empPx + opt * Math.max(0, empPx - strike);
+      p.off_balance_sheet.unvested_equity = { ...unv, rsu_shares: rsu, option_shares: opt, option_strike: strike, estimated_value: Math.round(estUnv * 100) / 100, status: estUnv > 0 ? "Updated in-app" : unv.status };
+      recomputePortfolio(); renderHero(); renderOverview(); renderAccounts(); renderConcentration();
+      $("edit-status").textContent = "Changes applied locally! Click Export Encrypted vault.enc.json to save.";
+    });
+    $("export-vault-btn").addEventListener("click", async () => {
+      const statusEl = $("edit-status");
+      let pass = STATE.passphraseInMemory;
+      if (!pass) { pass = window.prompt("Enter your vault passphrase to encrypt the exported file:"); if (!pass) return; }
+      statusEl.textContent = "Encrypting with AES-256-GCM (PBKDF2 600,000 rounds)...";
+      try {
+        const encVault = await encryptPayload(STATE.payload, pass, 600000);
+        const blob = new Blob([JSON.stringify(encVault, null, 2)], { type: "application/json" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob); a.download = "vault.enc.json"; a.click(); URL.revokeObjectURL(a.href);
+        statusEl.textContent = "Downloaded encrypted vault.enc.json with fresh random salt & IV.";
+      } catch (e) { statusEl.textContent = "Encryption failed: " + e.message; }
+    });
+  }
+  function renderAll() { renderHero(); renderOverview(); renderAccounts(); renderConcentration(); renderAdvisor(); renderEditor(); }
+  function bindUI() {
+    $("toggle-vis").addEventListener("click", () => { const inp = $("passphrase-input"); const show = inp.type === "password"; inp.type = show ? "text" : "password"; $("toggle-vis").textContent = show ? "Hide" : "Show"; });
+    $("lock-btn").addEventListener("click", lockVault);
+    $("veh-excl").addEventListener("click", () => { STATE.includeVehicles = false; $("veh-excl").classList.add("active"); $("veh-incl").classList.remove("active"); renderHero(); });
+    $("veh-incl").addEventListener("click", () => { STATE.includeVehicles = true; $("veh-incl").classList.add("active"); $("veh-excl").classList.remove("active"); renderHero(); });
+    document.querySelectorAll(".tab").forEach((btn) => btn.addEventListener("click", () => {
+      const t = btn.getAttribute("data-tab"); STATE.activeTab = t;
+      document.querySelectorAll(".tab").forEach((b) => { b.classList.toggle("active", b === btn); b.setAttribute("aria-selected", b === btn ? "true" : "false"); });
+      document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === "tab-" + t));
+    }));
+    $("unlock-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const pass = $("passphrase-input").value;
+      if (!pass) return;
+      const btn = $("unlock-btn"); btn.disabled = true;
+      setStatus("Deriving AES-256-GCM key (600,000 PBKDF2 rounds)...");
+      try {
+        const vault = STATE.vaultMeta || (await fetchVault());
+        STATE.vaultMeta = vault;
+        const key = await deriveAesKey(pass, b64ToBytes(vault.salt_b64), vault.iterations || 600000);
+        const payload = await decryptVaultWithKey(vault, key);
+        const rawKey = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+        sessionStorage.setItem(SESSION_KEY_ID, bytesToB64(rawKey));
+        STATE.payload = payload; STATE.passphraseInMemory = pass; setStatus(""); showApp();
+      } catch (err) {
+        setStatus("Incorrect passphrase or unreadable vault — nothing was unlocked.", true);
+      } finally { btn.disabled = false; }
+    });
+  }
+  async function init() {
+    bindUI();
+    try {
+      const vault = await fetchVault(); STATE.vaultMeta = vault;
+      const cached = sessionStorage.getItem(SESSION_KEY_ID);
+      if (cached) {
+        setStatus("Restoring unlocked session...");
+        try { const key = await importRawAesKey(cached); STATE.payload = await decryptVaultWithKey(vault, key); setStatus(""); showApp(); }
+        catch (_) { sessionStorage.removeItem(SESSION_KEY_ID); setStatus(""); }
+      }
+    } catch (e) { setStatus("Encrypted vault not available yet.", true); }
+  }
+  document.addEventListener("DOMContentLoaded", init);
+})();
