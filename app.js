@@ -869,35 +869,48 @@
     const scenarios = loc.scenarios || [];
     const money = n => fmtUSD(n);
     const pct = n => Number(n).toFixed(1) + '%';
-    const head = '<tr><th>Scenario</th>' + scenarios.map(s => '<th>' + esc(s.name) + '</th>').join('') + '</tr>';
-    const line = (label, fn) => '<tr><td>' + label + '</td>' + scenarios.map(s => '<td>' + fn(s) + '</td>').join('') + '</tr>';
-    const table = '<div style="overflow-x:auto"><table class="table-mini" id="p55-locations"><thead>' + head + '</thead><tbody>' +
-      line('Success at 55', s => '<strong>' + pct(s.success['55']) + '</strong>') +
-      line('Success at 56', s => pct(s.success['56'])) +
-      line('Success at 57', s => pct(s.success['57'])) +
-      line('Projected portfolio at 55', s => money(s.projected_at_55)) +
-      line('Required portfolio at 55 (90%)', s => money(s.required_at_55)) +
-      line('Projected minus required', s => money(s.gap)) +
-      line('Annual spending at 55-65', s => money((loc.spending[s.id] || {}).annual_total)) +
-      line('Readiness', s => '<span class="badge">' + esc(s.label) + '</span>') +
-      '</tbody></table></div>';
+    let lastGroup = null;
+    const cell = (label, value) => '<td><span class="loc-mobile-label">' + label + '</span>' + value + '</td>';
+    const rows = scenarios.map(s => {
+      let group = '';
+      if (s.group && s.group !== lastGroup) {
+        group = '<tr class="loc-group"><td colspan="6"><strong>' + esc(s.group) + '</strong></td></tr>';
+        lastGroup = s.group;
+      }
+      return group + '<tr class="loc-row" data-location="' + esc(s.id) + '">' +
+        '<td class="loc-name"><strong>' + esc(s.name) + '</strong></td>' +
+        cell('Success at 55 / 56 / 57', '<strong>' + pct(s.success['55']) + '</strong> / ' + pct(s.success['56']) + ' / ' + pct(s.success['57'])) +
+        cell('Projected at 55', money(s.projected_at_55)) +
+        cell('Required (90%)', money(s.required_at_55)) +
+        cell('Annual spending', money((loc.spending[s.id] || {}).annual_total)) +
+        cell('Readiness', '<span class="badge">' + esc(s.label) + '</span>') +
+        '</tr>';
+    }).join('');
+    const table = '<div style="overflow-x:auto"><table class="table-mini loc-table" id="p55-locations"><thead><tr>' +
+      '<th>Scenario</th><th>Success at 55 / 56 / 57</th><th>Projected at 55</th><th>Required at 55 (90%)</th><th>Annual spending, 55-65</th><th>Readiness</th>' +
+      '</tr></thead><tbody>' + rows + '</tbody></table></div>';
+    const list = arr => '<ul class="muted" style="padding-left:18px;margin:4px 0 0">' + (arr || []).map(x => '<li style="margin-bottom:6px;line-height:1.45">' + esc(x) + '</li>').join('') + '</ul>';
+    const links = arr => (arr || []).map(s => '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">' + esc(s.label) + '</a>').join(' · ');
+    const verdicts = (loc.verdicts || []).length ? '<div style="margin-top:14px"><h3>Verdicts</h3>' + list(loc.verdicts) + '</div>' : '';
     const details = scenarios.map(s => {
       const sp = loc.spending[s.id] || {};
       const ot = (loc.one_time[s.id] || []).map(x => '<tr><td>' + esc(x[0]) + '</td><td class="num">' + money(x[1]) + '</td></tr>').join('');
       const items = (sp.items || []).map(x => '<tr><td>' + esc(x[0]) + '</td><td class="num">' + money(x[1]) + '</td></tr>').join('');
       const d = (loc.details || {})[s.id] || {};
-      const list = arr => '<ul class="muted" style="padding-left:18px;margin:4px 0 0">' + (arr || []).map(x => '<li style="margin-bottom:6px;line-height:1.45">' + esc(x) + '</li>').join('') + '</ul>';
-      return '<details class="card" open><summary style="cursor:pointer;font-weight:700">' + esc(s.name) + ' <span class="badge">' + esc(s.label) + '</span></summary>' +
+      return '<details class="card loc-detail"><summary style="cursor:pointer;font-weight:700">' + esc(s.name) + ' <span class="badge">' + esc(s.label) + '</span></summary>' +
+        '<p class="muted" style="font-size:12px">Projected minus required portfolio at 55: ' + money(s.gap) + '. Median portfolio at 95: ' + money(s.median_at_95) + '.</p>' +
         '<h3 style="margin-top:12px">Annual spending, today\'s dollars</h3><table class="table-mini"><tbody>' + items + '<tr><td><strong>Total</strong></td><td class="num"><strong>' + money(sp.annual_total) + '</strong></td></tr></tbody></table>' +
         (sp.note ? '<p class="muted" style="font-size:12px">' + esc(sp.note) + '</p>' : '') +
         '<h3>One-time costs and proceeds</h3><table class="table-mini"><tbody>' + ot + '</tbody></table>' +
         (d.one_time_note ? '<p class="muted" style="font-size:12px">' + esc(d.one_time_note) + '</p>' : '') +
         '<h3>Biggest drivers</h3>' + list(d.drivers) +
-        '<h3>Key risks</h3>' + list(d.risks) + '</details>';
+        '<h3>Key risks</h3>' + list(d.risks) +
+        ((d.sources || []).length ? '<p class="muted" style="font-size:12px"><strong>Sources:</strong> ' + links(d.sources) + '</p>' : '') +
+        '</details>';
     }).join('');
     const flags = '<div class="card"><h2>Tax and legal flags</h2><ul class="muted" style="padding-left:18px">' + (loc.tax_flags || []).map(x => '<li style="margin-bottom:6px;line-height:1.45">' + esc(x) + '</li>').join('') + '</ul></div>';
-    const assumptions = '<div class="card"><h2>Location assumptions</h2><ul class="muted" style="padding-left:18px">' + (loc.assumptions || []).map(x => '<li style="margin-bottom:6px;line-height:1.45">' + esc(x) + '</li>').join('') + '</ul><h3>Open questions</h3><ul class="muted" style="padding-left:18px">' + (loc.open_questions || []).map(x => '<li style="margin-bottom:6px">' + esc(x) + '</li>').join('') + '</ul><p class="muted" style="font-size:12px"><strong>Sources:</strong> ' + (loc.sources || []).map(s => '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">' + esc(s.label) + '</a>').join(' · ') + '</p></div>';
-    return '<div class="card" id="where-to-retire"><h2>' + esc(loc.title) + '</h2><p class="muted">' + esc(loc.intro) + '</p>' + table + '</div>' + details + flags + assumptions;
+    const assumptions = '<div class="card"><h2>Location assumptions</h2><ul class="muted" style="padding-left:18px">' + (loc.assumptions || []).map(x => '<li style="margin-bottom:6px;line-height:1.45">' + esc(x) + '</li>').join('') + '</ul><h3>Open questions</h3><ul class="muted" style="padding-left:18px">' + (loc.open_questions || []).map(x => '<li style="margin-bottom:6px">' + esc(x) + '</li>').join('') + '</ul><p class="muted" style="font-size:12px"><strong>Sources:</strong> ' + links(loc.sources) + '</p></div>';
+    return '<div class="card" id="where-to-retire"><h2>' + esc(loc.title) + '</h2><p class="muted">' + esc(loc.intro) + '</p>' + table + verdicts + '</div>' + details + flags + assumptions;
   }
 
   function renderPlan55() {

@@ -456,3 +456,16 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(94, 234, 2
 .pen-wide{grid-template-columns:1fr 1.3fr!important}
 .pen-btn{padding:12px 14px;flex:1 1 auto;white-space:normal}
 #tab-pension .table-mini td,#tab-pension .table-mini th{padding:8px 3px}
+
+.loc-mobile-label { display: none; }
+#p55-locations .loc-group td { padding-top: 14px; color: var(--accent); }
+@media (max-width: 700px) {
+  #p55-locations, #p55-locations tbody { display: block; }
+  #p55-locations thead { display: none; }
+  #p55-locations .loc-group { display: block; }
+  #p55-locations .loc-group td { display: block; border: 0; }
+  #p55-locations .loc-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; padding: 9px 0; border-bottom: 1px solid var(--border); }
+  #p55-locations .loc-row td { display: block; padding: 2px 0; border: 0; }
+  #p55-locations .loc-name { grid-column: 1 / -1; font-size: 13px; }
+  #p55-locations .loc-mobile-label { display: block; color: var(--muted); font-size: 10px; }
+}
