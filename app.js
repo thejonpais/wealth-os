@@ -71,7 +71,7 @@
         if (h.jj_exposure) jjDirect += val;
       }
       acc.current_value = Math.round(accSum * 100) / 100;
-      acc.delta_vs_sep = Math.round((acc.current_value - (Number(acc.balance_sep_2026) || 0)) * 100) / 100;
+      acc.delta_vs_sep = acc.balance_sep_2026 == null ? 0 : Math.round((acc.current_value - (Number(acc.balance_sep_2026) || 0)) * 100) / 100;
       taxMap[acc.tax_bucket] = (taxMap[acc.tax_bucket] || 0) + acc.current_value;
       liqMap[acc.liquidity] = (liqMap[acc.liquidity] || 0) + acc.current_value;
     }
@@ -97,6 +97,7 @@
     p.concentration.jj_exposure.pct_of_investable = investable ? Math.round((jjDirect / investable) * 1000) / 10 : 0;
   }
   function renderDonut(items, labelKey, valueKey, centerTop, centerBottom) {
+    if (STATE.payload && STATE.payload.portfolio.kids_accounts) updateKids();
     const total = items.reduce((s, x) => s + (Number(x[valueKey]) || 0), 0) || 1;
     const r = 64, c = 2 * Math.PI * r;
     let offset = 0;
@@ -117,6 +118,7 @@
     const nw = STATE.includeVehicles ? s.net_worth_incl_vehicles : s.net_worth_ex_vehicles;
     $("asof-label").textContent = "As of " + (p.generated_at_et || p.as_of);
     $("hero-nw").textContent = fmtUSD(nw);
+    if (p.kids_accounts) updateKids();
     $("hero-delta-note").textContent = STATE.includeVehicles ? ("Includes " + fmtUSD(s.vehicles_total) + " in estimated vehicles · Excludes pension & unvested equity") : ("Excludes " + fmtUSD(s.vehicles_total) + " vehicles, pension & unvested equity · Debt: " + fmtUSD(s.total_debt));
     $("kpi-grid").innerHTML = '<div class="kpi"><div class="kpi-label">Investable Assets</div><div class="kpi-val">' + fmtUSD(s.investable_assets) + '</div><div class="kpi-sub">Financial portfolio</div></div>' +
       '<div class="kpi"><div class="kpi-label">Immediately Liquid</div><div class="kpi-val">' + fmtUSD(s.immediately_liquid) + '</div><div class="kpi-sub">Cash runway: ' + s.cash_runway_months + ' mo</div></div>' +
@@ -138,7 +140,7 @@
     const p = STATE.payload.portfolio;
     const cards = p.accounts.slice().sort((a, b) => b.current_value - a.current_value).map((a) => {
       const delta = Number(a.delta_vs_sep) || 0;
-      const deltaHtml = Math.abs(delta) >= 1 ? ('<div class="acc-delta ' + (delta >= 0 ? "pos" : "neg") + '">' + (delta >= 0 ? "+" : "") + fmtUSD(delta) + " vs prior</div>") : '<div class="acc-delta muted">Baseline</div>';
+      const deltaHtml = a.balance_sep_2026 == null ? '<div class="acc-delta muted">New balance</div>' : Math.abs(delta) >= 1 ? ('<div class="acc-delta ' + (delta >= 0 ? "pos" : "neg") + '">' + (delta >= 0 ? "+" : "") + fmtUSD(delta) + " vs prior</div>") : '';
       const isLive = String(a.source).toLowerCase().includes("live") || String(a.source).toLowerCase().includes("repriced");
       const hRows = a.holdings.map((h) => "<tr><td><strong>" + esc(h.name) + "</strong> " + (h.ticker ? '<span class="badge">' + esc(h.ticker) + "</span>" : "") + "</td><td>" + esc(h.asset_class) + '</td><td class="num">' + (h.live_price ? fmtUSD2(h.live_price) : "—") + '</td><td class="num"><strong>' + fmtUSD(h.value) + "</strong></td></tr>").join("");
       return '<div class="acc-item" data-acc="' + esc(a.id) + '"><button class="acc-head" type="button"><div><div class="acc-name">' + esc(a.name) + '</div><div class="acc-meta"><span class="badge">' + esc(a.tax_bucket) + '</span><span class="badge">' + esc(a.liquidity) + "</span>" + (isLive ? '<span class="badge badge-live">Live / Repriced</span>' : '<span class="badge">As of ' + esc(a.as_of) + "</span>") + '</div></div><div><div class="acc-val">' + fmtUSD(a.current_value) + "</div>" + deltaHtml + '</div></button><div class="acc-body"><p class="muted" style="margin:10px 0 6px"><strong>Source:</strong> ' + esc(a.source) + "</p>" + (a.notes ? '<p class="muted" style="margin:0 0 8px">' + esc(a.notes) + "</p>" : "") + '<table class="table-mini"><thead><tr><th>Holding</th><th>Asset Class</th><th class="num">Live Px</th><th class="num">Value</th></tr></thead><tbody>' + hRows + "</tbody></table></div></div>";
@@ -181,13 +183,15 @@
     const accRows = p.accounts.filter((a) => a.id !== "bitcoin-spot").map((a) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(a.name) + '</div><div class="muted" style="font-size:11px">' + esc(a.tax_bucket) + " · current " + fmtUSD(a.current_value) + '</div></div><input type="number" step="100" data-edit-acc="' + esc(a.id) + '" value="' + Math.round(a.current_value) + '"></div>').join("");
     const vehRows = (p.vehicles || []).map((v) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(v.name) + '</div><div class="muted" style="font-size:11px">Estimated private-party value</div></div><input type="number" step="250" data-edit-veh="' + esc(v.id) + '" value="' + Math.round(v.estimated_value) + '"></div>').join("");
     $("tab-editor").innerHTML = '<div class="card"><h2>Update Balances &amp; Re-Encrypt Vault</h2><p class="muted" style="margin-top:0">Edit any balance, BTC quantity, vehicle estimate, or unvested equity grant. Apply to recalculate live, then export a freshly encrypted <code>vault.enc.json</code>.</p><h3 style="margin-top:14px">Bitcoin Quantity (Live @ ' + fmtUSD2(btcPx) + ')</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">BTC Holdings (Exact Qty)</div><div class="muted" style="font-size:11px">Multiplied by live BTC-USD</div></div><input type="number" step="0.01" id="edit-btc-qty" value="' + btcQty + '"></div><h3 style="margin-top:16px">Unvested Equity Comp (Excluded from Current NW)</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">RSU Shares</div><div class="muted" style="font-size:11px">Valued at live share price (' + fmtUSD2(empPx) + ')</div></div><input type="number" step="1" id="edit-rsu-shares" value="' + (unv.rsu_shares || 0) + '"></div><div class="edit-row"><div><div style="font-weight:700;font-size:13px">Option Shares</div><div class="muted" style="font-size:11px">In-the-money spread vs strike</div></div><input type="number" step="1" id="edit-opt-shares" value="' + (unv.option_shares || 0) + '"></div><div class="edit-row"><div><div style="font-weight:700;font-size:13px">Option Strike Price ($)</div><div class="muted" style="font-size:11px">Grant strike per share</div></div><input type="number" step="0.5" id="edit-opt-strike" value="' + (unv.option_strike || 0) + '"></div><h3 style="margin-top:16px">Account Balances ($)</h3>' + accRows + '<h3 style="margin-top:16px">Vehicles ($)</h3>' + vehRows + '<div class="edit-actions"><button type="button" id="apply-edits-btn" class="btn-primary">Apply Changes Locally</button><button type="button" id="export-vault-btn" class="btn-ghost" style="padding:13px 16px;color:var(--accent);border-color:rgba(94,234,212,0.4)">Export Encrypted vault.enc.json</button></div><div id="edit-status" class="lock-status" style="text-align:left"></div></div>';
+    addKidsEditor();
     $("apply-edits-btn").addEventListener("click", () => {
       const qty = parseFloat($("edit-btc-qty").value) || 0;
-      if (btcAcc && btcAcc.holdings[0]) { btcAcc.holdings[0].quantity = qty; btcAcc.holdings[0].value = Math.round(qty * btcPx * 100) / 100; btcAcc.source = "Updated in-app (" + qty + " BTC @ live " + fmtUSD2(btcPx) + ")"; }
+      if (btcAcc && btcAcc.holdings[0] && qty !== Number(btcAcc.holdings[0].quantity)) { btcAcc.holdings[0].quantity = qty; btcAcc.holdings[0].value = Math.round(qty * btcPx * 100) / 100; btcAcc.source = "Updated in-app (" + qty + " BTC @ live " + fmtUSD2(btcPx) + ")"; }
       $("tab-editor").querySelectorAll("[data-edit-acc]").forEach((inp) => {
         const acc = p.accounts.find((a) => a.id === inp.getAttribute("data-edit-acc"));
         if (!acc) return;
         const newVal = Math.max(0, parseFloat(inp.value) || 0);
+        if (newVal === Math.round(acc.current_value)) return;
         const oldTotal = acc.holdings.reduce((s, h) => s + (Number(h.value) || 0), 0);
         if (oldTotal > 0) { const ratio = newVal / oldTotal; acc.holdings.forEach((h) => { h.value = Math.round(h.value * ratio * 100) / 100; }); }
         else if (acc.holdings[0]) acc.holdings[0].value = newVal;
@@ -202,7 +206,7 @@
       const strike = Math.max(0, parseFloat($("edit-opt-strike").value) || 0);
       const estUnv = rsu * empPx + opt * Math.max(0, empPx - strike);
       p.off_balance_sheet.unvested_equity = { ...unv, rsu_shares: rsu, option_shares: opt, option_strike: strike, estimated_value: Math.round(estUnv * 100) / 100, status: estUnv > 0 ? "Updated in-app" : unv.status };
-      recomputePortfolio(); renderHero(); renderOverview(); renderAccounts(); renderConcentration();
+      applyKidsEdits(); recomputePortfolio(); renderHero(); renderOverview(); renderAccounts(); renderConcentration(); appendKidsCards();
       $("edit-status").textContent = "Changes applied locally! Click Export Encrypted vault.enc.json to save.";
     });
     $("export-vault-btn").addEventListener("click", async () => {
@@ -219,7 +223,75 @@
       } catch (e) { statusEl.textContent = "Encryption failed: " + e.message; }
     });
   }
-  function renderAll() { renderHero(); renderOverview(); renderAccounts(); renderConcentration(); renderAdvisor(); renderEditor(); }
+
+  function kidsTotal() {
+    const p = STATE.payload.portfolio;
+    return (p.kids_accounts || []).reduce((s, a) => s + (Number(a.current_value) || 0), 0);
+  }
+  function kidsRefHtml(a) {
+    const r = a.reference_price || {};
+    return '<p class="muted" style="font-size:12px">Reference price (estimate): ' + fmtUSD2(r.price) + ' per share, ' + esc(r.as_of || '') + '. <a href="' + esc(r.url || '#') + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">' + esc(r.label || 'Source') + '</a>. ' + esc(r.note || '') + '</p>';
+  }
+  function kidsCardHtml() {
+    const p = STATE.payload.portfolio, s = p.summary;
+    if (!p.kids_accounts || !p.kids_accounts.length) return '';
+    const k = kidsTotal();
+    const rows = p.kids_accounts.map((a) => {
+      const hs = a.holdings.map((h) => '<tr><td>' + esc(h.name) + '</td><td class="num">' + esc(h.quantity) + '</td><td class="num">' + fmtUSD2(h.price_per_share) + '</td><td class="num">' + fmtUSD2(h.value) + '</td></tr>').join('');
+      return '<div style="margin-bottom:12px"><h3>' + esc(a.name) + ' — ' + fmtUSD2(a.current_value) + '</h3><div class="acc-meta"><span class="badge">' + esc(a.tax_bucket) + '</span><span class="badge">' + esc(a.liquidity) + '</span></div>' +
+        '<table class="table-mini"><thead><tr><th>Holder</th><th class="num">Shares</th><th class="num">Per share</th><th class="num">Value</th></tr></thead><tbody>' + hs + '</tbody></table>' +
+        '<p class="muted" style="font-size:12px">' + esc(a.source) + '</p>' + kidsRefHtml(a) + '<p class="muted" style="font-size:12px">' + esc(a.notes) + '</p></div>';
+    }).join('');
+    return '<div class="card kids-card"><h2>Kids <span class="badge">Excluded from headline</span></h2>' + rows +
+      '<table class="table-mini"><thead><tr><th>Net worth</th><th class="num">Without Kids</th><th class="num">With Kids</th></tr></thead><tbody>' +
+      '<tr><td>Excluding vehicles</td><td class="num">' + fmtUSD(s.net_worth_ex_vehicles) + '</td><td class="num">' + fmtUSD(s.net_worth_ex_vehicles + k) + '</td></tr>' +
+      '<tr><td>Including vehicles</td><td class="num">' + fmtUSD(s.net_worth_incl_vehicles) + '</td><td class="num">' + fmtUSD(s.net_worth_incl_vehicles + k) + '</td></tr>' +
+      '</tbody></table></div>';
+  }
+  function appendKidsCards() {
+    for (const id of ['tab-overview', 'tab-accounts']) $(id).insertAdjacentHTML('beforeend', kidsCardHtml());
+  }
+  function updateKids() {
+    const p = STATE.payload.portfolio;
+    for (const a of (p.kids_accounts || [])) {
+      a.current_value = Math.round(a.holdings.reduce((s, h) => { h.value = Math.round((Number(h.quantity) || 0) * (Number(h.price_per_share) || 0) * 100) / 100; return s + h.value; }, 0) * 100) / 100;
+    }
+    const s = p.summary, k = kidsTotal();
+    s.kids_custodial_total = Math.round(k * 100) / 100;
+    s.net_worth_incl_kids_ex_vehicles = Math.round((s.net_worth_ex_vehicles + k) * 100) / 100;
+    s.net_worth_incl_kids_and_vehicles = Math.round((s.net_worth_incl_vehicles + k) * 100) / 100;
+  }
+  function addKidsEditor() {
+    const p = STATE.payload.portfolio;
+    const rows = (p.kids_accounts || []).map((a, ai) => '<h3 style="margin-top:16px">' + esc(a.name) + ' (Kids)</h3>' + kidsRefHtml(a) +
+      a.holdings.map((h, hi) => '<div class="edit-row"><div style="font-weight:700;font-size:13px">' + esc(h.owner) + ' — shares</div><input type="number" min="0" step="any" data-kid-shares="' + ai + ':' + hi + '" value="' + esc(h.quantity) + '"></div>').join('') +
+      '<div class="edit-row"><div style="font-weight:700;font-size:13px">Value per share ($)</div><input type="number" min="0" step="any" data-kid-price="' + ai + '" value="' + esc(a.holdings[0].price_per_share) + '"></div>').join('');
+    const actions = $("tab-editor").querySelector('.edit-actions');
+    actions.insertAdjacentHTML('beforebegin', rows);
+  }
+  function applyKidsEdits() {
+    const p = STATE.payload.portfolio;
+    $("tab-editor").querySelectorAll('[data-kid-price]').forEach((inp) => {
+      const ai = Number(inp.getAttribute('data-kid-price'));
+      const a = p.kids_accounts[ai];
+      const price = Math.max(0, parseFloat(inp.value) || 0);
+      let changed = false;
+      a.holdings.forEach((h, hi) => {
+        const si = $("tab-editor").querySelector('[data-kid-shares="' + ai + ':' + hi + '"]');
+        const qty = Math.max(0, parseFloat(si.value) || 0);
+        if (qty !== Number(h.quantity) || price !== Number(h.price_per_share)) changed = true;
+        h.quantity = qty; h.price_per_share = price;
+      });
+      if (changed) {
+        a.manual_price = true;
+        a.source = 'Updated in-app (' + new Date().toLocaleDateString('en-US', {timeZone:'America/New_York'}) + '); estimated value';
+      }
+    });
+    updateKids();
+  }
+
+  function renderAllBase() { renderHero(); renderOverview(); renderAccounts(); renderConcentration(); renderAdvisor(); renderEditor(); }
+  function renderAll() { renderAllBase(); appendKidsCards(); }
   function bindUI() {
     $("toggle-vis").addEventListener("click", () => { const inp = $("passphrase-input"); const show = inp.type === "password"; inp.type = show ? "text" : "password"; $("toggle-vis").textContent = show ? "Hide" : "Show"; });
     $("lock-btn").addEventListener("click", lockVault);
