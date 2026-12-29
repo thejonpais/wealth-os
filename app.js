@@ -2,7 +2,7 @@
   "use strict";
   const SESSION_KEY_ID = "wealth_os_session_key_v1";
   const VAULT_URL = "data/vault.enc.json";
-  const PALETTE = ["#5eead4","#60a5fa","#fbbf24","#c084fc","#f87171","#34d399","#fb923c","#38bdf8","#a3e635","#e879f9"];
+  const PALETTE = ["#5eead4","#60a5fa","#fbbf24","#c084fc","#f87171","#34d399","#fb923c","#38bdf8","#a3e635","#e879f9","#d4af37","#94a3b8","#f472b6"];
   const STATE = { vaultMeta: null, payload: null, includeVehicles: false, activeTab: "overview", passphraseInMemory: null };
   const $ = (id) => document.getElementById(id);
   const fmtUSD = (n) => (n === null || n === undefined || Number.isNaN(Number(n))) ? "—" : new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(Number(n));
@@ -54,7 +54,7 @@
   }
   function recomputePortfolio() {
     const p = STATE.payload.portfolio;
-    const assetMap = {}, taxMap = {}, liqMap = { Liquid: 0, "Tax-Advantaged": 0, Illiquid: 0 };
+    const assetMap = {}, taxMap = {}, liqMap = { Liquid: 0, "Tax-Advantaged": 0, Illiquid: 0, "Semi-liquid": 0 };
     let directCrypto = 0, proxyCrypto = 0, jjDirect = 0;
     const cryptoItems = [];
     for (const acc of p.accounts) {
@@ -76,7 +76,7 @@
       liqMap[acc.liquidity] = (liqMap[acc.liquidity] || 0) + acc.current_value;
     }
     const vehTotal = (p.vehicles || []).reduce((s, v) => s + (Number(v.estimated_value) || 0), 0);
-    const investable = liqMap.Liquid + liqMap["Tax-Advantaged"];
+    const investable = liqMap.Liquid + liqMap["Tax-Advantaged"] + liqMap["Semi-liquid"];
     const reEq = liqMap.Illiquid;
     const nwExVeh = investable + reEq;
     const nwInclVeh = nwExVeh + vehTotal;
@@ -88,6 +88,8 @@
     p.summary.immediately_liquid = Math.round(liqMap.Liquid * 100) / 100;
     p.summary.tax_advantaged = Math.round(liqMap["Tax-Advantaged"] * 100) / 100;
     p.summary.real_estate_equity = Math.round(reEq * 100) / 100;
+    p.summary.semi_liquid = Math.round(liqMap["Semi-liquid"] * 100) / 100;
+    p.summary.foreign_accounts_total = Math.round(p.accounts.filter(a => a.foreign).reduce((s, a) => s + a.current_value, 0) * 100) / 100;
     p.summary.cash_runway_months = Math.round(((assetMap.Cash || 0) / monthlySpend) * 10) / 10;
     p.asset_classes = Object.entries(assetMap).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ asset_class: k, value: Math.round(v * 100) / 100, pct_of_nw_ex_veh: nwExVeh ? Math.round((v / nwExVeh) * 1000) / 10 : 0, pct_of_investable: investable && k !== "Real Estate Equity" ? Math.round((v / investable) * 1000) / 10 : null }));
     p.tax_buckets = Object.entries(taxMap).sort((a, b) => b[1] - a[1]).map(([k, v]) => ({ tax_bucket: k, value: Math.round(v * 100) / 100, pct_of_nw_ex_veh: nwExVeh ? Math.round((v / nwExVeh) * 1000) / 10 : 0 }));
@@ -120,7 +122,7 @@
     $("hero-nw").textContent = fmtUSD(nw);
     if (p.kids_accounts) updateKids();
     $("hero-delta-note").textContent = STATE.includeVehicles ? ("Includes " + fmtUSD(s.vehicles_total) + " in estimated vehicles · Excludes pension & unvested equity") : ("Excludes " + fmtUSD(s.vehicles_total) + " vehicles, pension & unvested equity · Debt: " + fmtUSD(s.total_debt));
-    $("kpi-grid").innerHTML = '<div class="kpi"><div class="kpi-label">Investable Assets</div><div class="kpi-val">' + fmtUSD(s.investable_assets) + '</div><div class="kpi-sub">Financial portfolio</div></div>' +
+    $("kpi-grid").innerHTML = '<div class="kpi"><div class="kpi-label">Investable Assets</div><div class="kpi-val">' + fmtUSD(s.investable_assets) + '</div><div class="kpi-sub">Financial portfolio' + (s.semi_liquid ? ' · incl. ' + fmtUSD(s.semi_liquid) + ' semi-liquid' : '') + '</div></div>' +
       '<div class="kpi"><div class="kpi-label">Immediately Liquid</div><div class="kpi-val">' + fmtUSD(s.immediately_liquid) + '</div><div class="kpi-sub">Cash runway: ' + s.cash_runway_months + ' mo</div></div>' +
       '<div class="kpi"><div class="kpi-label">Tax-Advantaged</div><div class="kpi-val">' + fmtUSD(s.tax_advantaged) + '</div><div class="kpi-sub">Roth, HSA, 529, Ret.</div></div>' +
       '<div class="kpi"><div class="kpi-label">Real Estate Equity</div><div class="kpi-val">' + fmtUSD(s.real_estate_equity) + '</div><div class="kpi-sub">Illiquid · ' + fmtUSD(s.total_debt) + " debt</div></div>";
@@ -137,16 +139,25 @@
       '<div class="grid-2"><div class="card"><h2>Off-Balance-Sheet &amp; Future <span class="badge">Excluded from NW</span></h2><div style="margin-bottom:12px"><h3>' + esc(pen.name || "Defined-Benefit Pension") + '</h3><div class="muted"><strong>' + fmtUSD(pen.monthly_benefit_at_55) + "/mo</strong> (" + fmtUSD(pen.annual_benefit_at_55) + "/yr) starting at age " + esc(pen.start_age) + " (" + esc(pen.start_year) + ").<br>" + esc(pen.additional_accrual) + '<br><span style="opacity:.85">' + esc(pen.illustrative_pv_range) + '</span></div></div><div style="padding-top:10px;border-top:1px solid var(--border)"><h3>' + esc(unv.name || "Unvested Equity Comp") + ' <span class="badge badge-med">Vests ' + esc(unv.vesting_date || "Feb 2027") + '</span></h3><div class="muted">' + unvText + "</div></div></div>" +
       '<div class="card"><h2>Depreciating Assets (Vehicles) <span class="badge">Est. ' + fmtUSD(p.summary.vehicles_total) + '</span></h2><p class="muted" style="margin-top:0">Private-party estimates (mileage unknown). Use the top toggle to view Net Worth with or without vehicles.</p><table class="table-mini"><thead><tr><th>Vehicle</th><th class="num">Est. Value</th></tr></thead><tbody>' + vehRows + "</tbody></table></div></div>";
   }
+  function foreignAccountsHtml() {
+    const p=STATE.payload.portfolio, n=p.foreign_accounts_note;
+    const fs=p.accounts.filter(a=>a.foreign);
+    if(!n||!fs.length)return '';
+    const total=fs.reduce((s,a)=>s+Number(a.current_value||0),0);
+    return '<div class="card foreign-accounts"><h2>'+esc(n.title)+' <span class="badge">'+fmtUSD(total)+' incl. in net worth</span></h2>'+
+      '<table class="table-mini"><tbody>'+fs.map(a=>'<tr><td>'+esc(a.name)+'</td><td class="num">'+fmtUSD(a.current_value)+'</td></tr>').join('')+'</tbody></table>'+
+      '<p class="muted">'+esc(n.text)+'</p><p class="muted" style="font-size:12px">Sources: '+n.sources.map(s=>'<a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">'+esc(s.label)+'</a>').join(' · ')+'</p></div>';
+  }
   function renderAccounts() {
     const p = STATE.payload.portfolio;
     const cards = p.accounts.slice().sort((a, b) => b.current_value - a.current_value).map((a) => {
       const delta = Number(a.delta_vs_sep) || 0;
       const deltaHtml = a.balance_sep_2026 == null ? '<div class="acc-delta muted">New balance</div>' : Math.abs(delta) >= 1 ? ('<div class="acc-delta ' + (delta >= 0 ? "pos" : "neg") + '">' + (delta >= 0 ? "+" : "") + fmtUSD(delta) + " vs prior</div>") : '';
       const isLive = String(a.source).toLowerCase().includes("live") || String(a.source).toLowerCase().includes("repriced");
-      const hRows = a.holdings.map((h) => "<tr><td><strong>" + esc(h.name) + "</strong> " + (h.ticker ? '<span class="badge">' + esc(h.ticker) + "</span>" : "") + "</td><td>" + esc(h.asset_class) + '</td><td class="num">' + (h.live_price ? fmtUSD2(h.live_price) : "—") + '</td><td class="num"><strong>' + fmtUSD(h.value) + "</strong></td></tr>").join("");
-      return '<div class="acc-item" data-acc="' + esc(a.id) + '"><button class="acc-head" type="button"><div><div class="acc-name">' + esc(a.name) + '</div><div class="acc-meta"><span class="badge">' + esc(a.tax_bucket) + '</span><span class="badge">' + esc(a.liquidity) + "</span>" + (isLive ? '<span class="badge badge-live">Live / Repriced</span>' : '<span class="badge">As of ' + esc(a.as_of) + "</span>") + '</div></div><div><div class="acc-val">' + fmtUSD(a.current_value) + "</div>" + deltaHtml + '</div></button><div class="acc-body"><p class="muted" style="margin:10px 0 6px"><strong>Source:</strong> ' + esc(a.source) + "</p>" + (a.notes ? '<p class="muted" style="margin:0 0 8px">' + esc(a.notes) + "</p>" : "") + '<table class="table-mini"><thead><tr><th>Holding</th><th>Asset Class</th><th class="num">Live Px</th><th class="num">Value</th></tr></thead><tbody>' + hRows + "</tbody></table></div></div>";
+      const hRows = a.holdings.map((h) => "<tr><td><strong>" + esc(h.name) + "</strong> " + (h.ticker ? '<span class="badge">' + esc(h.ticker) + "</span>" : "") + "</td><td>" + esc(h.asset_class) + '</td><td class="num">' + (h.live_price ? (h.currency === "INR" ? "$" + Number(h.live_price).toFixed(6) : fmtUSD2(h.live_price)) : "—") + '</td><td class="num"><strong>' + fmtUSD(h.value) + "</strong></td></tr>").join("");
+      return '<div class="acc-item" data-acc="' + esc(a.id) + '"><button class="acc-head" type="button"><div><div class="acc-name">' + esc(a.name) + '</div><div class="acc-meta"><span class="badge">' + esc(a.tax_bucket) + '</span><span class="badge">' + esc(a.liquidity) + "</span>" + (a.foreign ? '<span class="badge badge-med">Foreign account</span>' : '') + (isLive ? '<span class="badge badge-live">Live / Repriced</span>' : '<span class="badge">As of ' + esc(a.as_of) + "</span>") + '</div></div><div><div class="acc-val">' + fmtUSD(a.current_value) + "</div>" + deltaHtml + '</div></button><div class="acc-body"><p class="muted" style="margin:10px 0 6px"><strong>Source:</strong> ' + esc(a.source) + "</p>" + (a.notes ? '<p class="muted" style="margin:0 0 8px">' + esc(a.notes) + "</p>" : "") + '<table class="table-mini"><thead><tr><th>Holding</th><th>Asset Class</th><th class="num">Live Px</th><th class="num">Value</th></tr></thead><tbody>' + hRows + "</tbody></table>" + a.holdings.filter(h => h.source_url).map(h => '<p class="muted" style="font-size:12px">' + esc(h.source) + ' · <a href="' + esc(h.source_url) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">' + esc(h.source_label) + '</a></p>').join('') + "</div></div>";
     }).join("");
-    $("tab-accounts").innerHTML = '<div class="card"><h2>All Accounts (' + p.accounts.length + ') <span class="badge">Tap to expand holdings</span></h2>' + cards + "</div>";
+    $("tab-accounts").innerHTML = '<div class="card"><h2>All Accounts (' + p.accounts.length + ') <span class="badge">Tap to expand holdings</span></h2>' + cards + "</div>" + foreignAccountsHtml();
     $("tab-accounts").querySelectorAll(".acc-head").forEach((btn) => btn.addEventListener("click", () => btn.closest(".acc-item").classList.toggle("open")));
   }
   function renderConcentration() {
@@ -158,7 +169,7 @@
     const gapItems = (p.data_gaps || []).map((g) => '<li style="margin-bottom:6px">' + esc(g) + "</li>").join("");
     $("tab-concentration").innerHTML = '<div class="card"><h2>Look-Through Crypto Exposure <span class="badge badge-high">' + c.pct_of_investable + "% of Investable · " + c.pct_of_nw_ex_veh + '% of NW</span></h2><p class="muted" style="margin-top:0">Combines direct spot holdings with Roth IRA crypto ETF &amp; equity proxies.</p><div class="kpi-grid" style="margin-bottom:10px"><div class="kpi"><div class="kpi-label">Total Look-Through</div><div class="kpi-val">' + fmtUSD(c.total_lookthrough) + '</div></div><div class="kpi"><div class="kpi-label">Direct Spot</div><div class="kpi-val">' + fmtUSD(c.direct_crypto) + '</div></div><div class="kpi"><div class="kpi-label">Roth ETF / Equity Proxies</div><div class="kpi-val">' + fmtUSD(c.equity_etf_proxies) + '</div></div><div class="kpi"><div class="kpi-label">Share of Investable</div><div class="kpi-val">' + c.pct_of_investable + '%</div></div></div><div class="bar-track"><div class="bar-seg" style="width:' + directPct.toFixed(1) + '%;background:#fbbf24"></div><div class="bar-seg" style="width:' + proxyPct.toFixed(1) + '%;background:#c084fc"></div></div><div class="muted" style="font-size:11px;margin-bottom:10px">Gold = Direct Spot (' + directPct.toFixed(0) + "%) · Purple = Roth Proxies (" + proxyPct.toFixed(0) + '%)</div><table class="table-mini"><thead><tr><th>Position</th><th>Account</th><th>Type</th><th class="num">Value</th></tr></thead><tbody>' + cRows + "</tbody></table></div>" +
       '<div class="card"><h2>Single-Employer Concentration <span class="badge badge-med">' + jj.pct_of_investable + '% Direct Investable + Human Capital + Pension</span></h2><div class="kpi-grid"><div class="kpi"><div class="kpi-label">401(k) Employer Stock</div><div class="kpi-val">' + fmtUSD(jj.direct_401k_stock) + '</div><div class="kpi-sub">' + jj.pct_of_investable + '% of investable</div></div><div class="kpi"><div class="kpi-label">Unvested Equity</div><div class="kpi-val">' + (Number(unv.estimated_value) > 0 ? fmtUSD(unv.estimated_value) : "TBD") + '</div><div class="kpi-sub">Vests ' + esc(unv.vesting_date || "Feb 2027") + '</div></div><div class="kpi"><div class="kpi-label">Human Capital</div><div class="kpi-val">~100%</div><div class="kpi-sub">' + esc(jj.human_capital) + '</div></div><div class="kpi"><div class="kpi-label">Future Pension</div><div class="kpi-val">Age 55</div><div class="kpi-sub">' + esc(jj.pension_dependency) + "</div></div></div></div>" +
-      '<div class="card"><h2>Data Provenance &amp; Known Gaps</h2><ul class="muted" style="padding-left:18px;margin:0">' + gapItems + "</ul></div>";
+      '' + foreignAccountsHtml() + '<div class="card"><h2>Data Provenance &amp; Known Gaps</h2><ul class="muted" style="padding-left:18px;margin:0">' + gapItems + "</ul></div>";
   }
   function renderAdvisor() {
     const sw = STATE.payload.swarm_report, syn = sw.synthesis, st = sw.run_stats;
