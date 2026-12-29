@@ -97,6 +97,7 @@
     p.concentration.crypto_lookthrough = { direct_crypto: Math.round(directCrypto * 100) / 100, equity_etf_proxies: Math.round(proxyCrypto * 100) / 100, total_lookthrough: Math.round(totalCrypto * 100) / 100, pct_of_investable: investable ? Math.round((totalCrypto / investable) * 1000) / 10 : 0, pct_of_nw_ex_veh: nwExVeh ? Math.round((totalCrypto / nwExVeh) * 1000) / 10 : 0, items: cryptoItems.sort((a, b) => b.value - a.value) };
     p.concentration.jj_exposure.direct_401k_stock = Math.round(jjDirect * 100) / 100;
     p.concentration.jj_exposure.pct_of_investable = investable ? Math.round((jjDirect / investable) * 1000) / 10 : 0;
+    if (p.off_balance_sheet && p.off_balance_sheet.unvested_equity && p.off_balance_sheet.unvested_equity.gross_value !== undefined) syncEmployer();
   }
   function renderDonut(items, labelKey, valueKey, centerTop, centerBottom) {
     if (STATE.payload && STATE.payload.portfolio.kids_accounts) updateKids();
@@ -168,7 +169,7 @@
     const cRows = c.items.map((x) => "<tr><td><strong>" + esc(x.name) + '</strong> <span class="badge">' + esc(x.ticker) + "</span></td><td>" + esc(x.account) + "</td><td>" + esc(x.kind) + '</td><td class="num"><strong>' + fmtUSD(x.value) + "</strong></td></tr>").join("");
     const gapItems = (p.data_gaps || []).map((g) => '<li style="margin-bottom:6px">' + esc(g) + "</li>").join("");
     $("tab-concentration").innerHTML = '<div class="card"><h2>Look-Through Crypto Exposure <span class="badge badge-high">' + c.pct_of_investable + "% of Investable · " + c.pct_of_nw_ex_veh + '% of NW</span></h2><p class="muted" style="margin-top:0">Combines direct spot holdings with Roth IRA crypto ETF &amp; equity proxies.</p><div class="kpi-grid" style="margin-bottom:10px"><div class="kpi"><div class="kpi-label">Total Look-Through</div><div class="kpi-val">' + fmtUSD(c.total_lookthrough) + '</div></div><div class="kpi"><div class="kpi-label">Direct Spot</div><div class="kpi-val">' + fmtUSD(c.direct_crypto) + '</div></div><div class="kpi"><div class="kpi-label">Roth ETF / Equity Proxies</div><div class="kpi-val">' + fmtUSD(c.equity_etf_proxies) + '</div></div><div class="kpi"><div class="kpi-label">Share of Investable</div><div class="kpi-val">' + c.pct_of_investable + '%</div></div></div><div class="bar-track"><div class="bar-seg" style="width:' + directPct.toFixed(1) + '%;background:#fbbf24"></div><div class="bar-seg" style="width:' + proxyPct.toFixed(1) + '%;background:#c084fc"></div></div><div class="muted" style="font-size:11px;margin-bottom:10px">Gold = Direct Spot (' + directPct.toFixed(0) + "%) · Purple = Roth Proxies (" + proxyPct.toFixed(0) + '%)</div><table class="table-mini"><thead><tr><th>Position</th><th>Account</th><th>Type</th><th class="num">Value</th></tr></thead><tbody>' + cRows + "</tbody></table></div>" +
-      '<div class="card"><h2>Single-Employer Concentration <span class="badge badge-med">' + jj.pct_of_investable + '% Direct Investable + Human Capital + Pension</span></h2><div class="kpi-grid"><div class="kpi"><div class="kpi-label">401(k) Employer Stock</div><div class="kpi-val">' + fmtUSD(jj.direct_401k_stock) + '</div><div class="kpi-sub">' + jj.pct_of_investable + '% of investable</div></div><div class="kpi"><div class="kpi-label">Unvested Equity</div><div class="kpi-val">' + (Number(unv.estimated_value) > 0 ? fmtUSD(unv.estimated_value) : "TBD") + '</div><div class="kpi-sub">Vests ' + esc(unv.vesting_date || "Feb 2027") + '</div></div><div class="kpi"><div class="kpi-label">Human Capital</div><div class="kpi-val">~100%</div><div class="kpi-sub">' + esc(jj.human_capital) + '</div></div><div class="kpi"><div class="kpi-label">Future Pension</div><div class="kpi-val">Age 55</div><div class="kpi-sub">' + esc(jj.pension_dependency) + "</div></div></div></div>" +
+      '<div class="card" id="legacy-employer-card"><h2>Single-Employer Concentration <span class="badge badge-med">' + jj.pct_of_investable + '% Direct Investable + Human Capital + Pension</span></h2><div class="kpi-grid"><div class="kpi"><div class="kpi-label">401(k) Employer Stock</div><div class="kpi-val">' + fmtUSD(jj.direct_401k_stock) + '</div><div class="kpi-sub">' + jj.pct_of_investable + '% of investable</div></div><div class="kpi"><div class="kpi-label">Unvested Equity</div><div class="kpi-val">' + (Number(unv.estimated_value) > 0 ? fmtUSD(unv.estimated_value) : "TBD") + '</div><div class="kpi-sub">Vests ' + esc(unv.vesting_date || "Feb 2027") + '</div></div><div class="kpi"><div class="kpi-label">Human Capital</div><div class="kpi-val">~100%</div><div class="kpi-sub">' + esc(jj.human_capital) + '</div></div><div class="kpi"><div class="kpi-label">Future Pension</div><div class="kpi-val">Age 55</div><div class="kpi-sub">' + esc(jj.pension_dependency) + "</div></div></div></div>" +
       '' + foreignAccountsHtml() + '<div class="card"><h2>Data Provenance &amp; Known Gaps</h2><ul class="muted" style="padding-left:18px;margin:0">' + gapItems + "</ul></div>";
   }
   function renderAdvisor() {
@@ -194,7 +195,7 @@
     const empPx = (p.live_quotes && p.live_quotes["JNJ"] && p.live_quotes["JNJ"].price) || 0;
     const accRows = p.accounts.filter((a) => a.id !== "bitcoin-spot").map((a) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(a.name) + '</div><div class="muted" style="font-size:11px">' + esc(a.tax_bucket) + " · current " + fmtUSD(a.current_value) + '</div></div><input type="number" step="100" data-edit-acc="' + esc(a.id) + '" value="' + Math.round(a.current_value) + '"></div>').join("");
     const vehRows = (p.vehicles || []).map((v) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(v.name) + '</div><div class="muted" style="font-size:11px">Estimated private-party value</div></div><input type="number" step="250" data-edit-veh="' + esc(v.id) + '" value="' + Math.round(v.estimated_value) + '"></div>').join("");
-    $("tab-editor").innerHTML = '<div class="card"><h2>Update Balances &amp; Re-Encrypt Vault</h2><p class="muted" style="margin-top:0">Edit any balance, BTC quantity, vehicle estimate, or unvested equity grant. Apply to recalculate live, then export a freshly encrypted <code>vault.enc.json</code>.</p><h3 style="margin-top:14px">Bitcoin Quantity (Live @ ' + fmtUSD2(btcPx) + ')</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">BTC Holdings (Exact Qty)</div><div class="muted" style="font-size:11px">Multiplied by live BTC-USD</div></div><input type="number" step="0.01" id="edit-btc-qty" value="' + btcQty + '"></div><h3 style="margin-top:16px">Unvested Equity Comp (Excluded from Current NW)</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">RSU Shares</div><div class="muted" style="font-size:11px">Valued at live share price (' + fmtUSD2(empPx) + ')</div></div><input type="number" step="1" id="edit-rsu-shares" value="' + (unv.rsu_shares || 0) + '"></div><div class="edit-row"><div><div style="font-weight:700;font-size:13px">Option Shares</div><div class="muted" style="font-size:11px">In-the-money spread vs strike</div></div><input type="number" step="1" id="edit-opt-shares" value="' + (unv.option_shares || 0) + '"></div><div class="edit-row"><div><div style="font-weight:700;font-size:13px">Option Strike Price ($)</div><div class="muted" style="font-size:11px">Grant strike per share</div></div><input type="number" step="0.5" id="edit-opt-strike" value="' + (unv.option_strike || 0) + '"></div><h3 style="margin-top:16px">Account Balances ($)</h3>' + accRows + '<h3 style="margin-top:16px">Vehicles ($)</h3>' + vehRows + '<div class="edit-actions"><button type="button" id="apply-edits-btn" class="btn-primary">Apply Changes Locally</button><button type="button" id="export-vault-btn" class="btn-ghost" style="padding:13px 16px;color:var(--accent);border-color:rgba(94,234,212,0.4)">Export Encrypted vault.enc.json</button></div><div id="edit-status" class="lock-status" style="text-align:left"></div></div>';
+    $("tab-editor").innerHTML = '<div class="card"><h2>Update Balances &amp; Re-Encrypt Vault</h2><p class="muted" style="margin-top:0">Edit any balance, BTC quantity, vehicle estimate, or unvested equity grant. Apply to recalculate live, then export a freshly encrypted <code>vault.enc.json</code>.</p><h3 style="margin-top:14px">Bitcoin Quantity (Live @ ' + fmtUSD2(btcPx) + ')</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">BTC Holdings (Exact Qty)</div><div class="muted" style="font-size:11px">Multiplied by live BTC-USD</div></div><input type="number" step="0.01" id="edit-btc-qty" value="' + btcQty + '"></div><h3 style="margin-top:16px">Account Balances ($)</h3>' + accRows + '<h3 style="margin-top:16px">Vehicles ($)</h3>' + vehRows + '<div class="edit-actions"><button type="button" id="apply-edits-btn" class="btn-primary">Apply Changes Locally</button><button type="button" id="export-vault-btn" class="btn-ghost" style="padding:13px 16px;color:var(--accent);border-color:rgba(94,234,212,0.4)">Export Encrypted vault.enc.json</button></div><div id="edit-status" class="lock-status" style="text-align:left"></div></div>';
     addKidsEditor();
     $("apply-edits-btn").addEventListener("click", () => {
       const qty = parseFloat($("edit-btc-qty").value) || 0;
@@ -213,11 +214,6 @@
         const v = (p.vehicles || []).find((x) => x.id === inp.getAttribute("data-edit-veh"));
         if (v) v.estimated_value = Math.max(0, parseFloat(inp.value) || 0);
       });
-      const rsu = Math.max(0, parseFloat($("edit-rsu-shares").value) || 0);
-      const opt = Math.max(0, parseFloat($("edit-opt-shares").value) || 0);
-      const strike = Math.max(0, parseFloat($("edit-opt-strike").value) || 0);
-      const estUnv = rsu * empPx + opt * Math.max(0, empPx - strike);
-      p.off_balance_sheet.unvested_equity = { ...unv, rsu_shares: rsu, option_shares: opt, option_strike: strike, estimated_value: Math.round(estUnv * 100) / 100, status: estUnv > 0 ? "Updated in-app" : unv.status };
       applyKidsEdits(); recomputePortfolio(); renderHero(); renderOverview(); renderAccounts(); renderConcentration(); appendKidsCards(); appendPensionOverview(); renderPension();
       $("edit-status").textContent = "Changes applied locally! Click Export Encrypted vault.enc.json to save.";
     });
@@ -604,4 +600,239 @@
     } catch (e) { setStatus("Encrypted vault not available yet.", true); }
   }
   document.addEventListener("DOMContentLoaded", init);
+
+  const ER2=n=>Math.round((Number(n)+Number.EPSILON)*100)/100;
+  function equityCalc(p) {
+    const u=p.off_balance_sheet && p.off_balance_sheet.unvested_equity;
+    if(!u || u.gross_value===undefined)return null;
+    const gross=Number(u.gross_value),tax=Number(u.tax_rate)/100,dr=Number(u.discount_rate)/100;
+    const today=Date.parse(p.as_of+'T00:00:00Z');
+    const tw=u.schedule.reduce((s,x)=>s+Number(x.weight),0);
+    let remaining=ER2(gross);
+    const rows=u.schedule.map((x,i)=>{
+      const g=i===u.schedule.length-1?ER2(remaining):ER2(gross*(tw?Number(x.weight)/tw:0));
+      remaining=ER2(remaining-g);
+      const net=ER2(g*(1-tax));
+      const years=Math.max(0,(Date.parse(x.date+'T00:00:00Z')-today)/86400000/365.25);
+      return {date:x.date,weight:tw?Number(x.weight)/tw*100:0,gross:g,tax:ER2(g-net),after_tax:net,
+        pv_gross:ER2(g/Math.pow(1+dr,years)),pv_after_tax:ER2(net/Math.pow(1+dr,years))};
+    });
+    const estimatedTax=ER2(gross*tax);
+    return {rows,gross,estimatedTax,afterTax:ER2(gross-estimatedTax),
+      pvGross:ER2(rows.reduce((s,x)=>s+x.pv_gross,0)),
+      pvAfterTax:ER2(rows.reduce((s,x)=>s+x.pv_after_tax,0))};
+  }
+  function equityMonth(d,opts) {
+    return new Date(d+'T12:00:00Z').toLocaleDateString('en-US',opts||{month:'short',year:'numeric',timeZone:'UTC'});
+  }
+  function syncEmployer() {
+    const p=STATE.payload.portfolio,e=equityCalc(p);
+    if(!e)return null;
+    const u=p.off_balance_sheet.unvested_equity,s=p.summary,jj=p.concentration.jj_exposure;
+    u.estimated_value=e.gross;u.estimated_tax=e.estimatedTax;u.after_tax_value=e.afterTax;
+    u.pv_gross=e.pvGross;u.pv_after_tax=e.pvAfterTax;
+    let held=0,held401=0;
+    p.accounts.forEach(a=>a.holdings.forEach(h=>{
+      if(h.jj_exposure){held+=Number(h.value)||0;if(a.id==='jj-roth-401k')held401+=Number(h.value)||0;}
+    }));
+    const pension=p.pension_model?Number(pensionAccrued(p.pension_model.assumptions).total_pv):0;
+    const comp=Number(u.annual_compensation)||0,inv=Number(s.investable_assets);
+    const pct=(a,b)=>b?Math.round(a/b*1000)/10:0;
+    Object.assign(jj,{
+      held_employer_stock:ER2(held),direct_401k_stock:ER2(held401),
+      other_held_employer_stock:ER2(held-held401),
+      pct_of_investable:pct(held401,inv),
+      unvested_gross:e.gross,equity_plus_unvested:ER2(held+e.gross),
+      equity_plus_unvested_pct:pct(held+e.gross,inv+e.gross),
+      equity_plus_unvested_denominator:ER2(inv+e.gross),
+      pension_pv:ER2(pension),annual_compensation:comp,
+      total_employer_exposure:ER2(held+e.gross+pension+comp),
+      total_employer_denominator:ER2(inv+e.gross+pension+comp),
+      total_employer_pct:pct(held+e.gross+pension+comp,inv+e.gross+pension+comp)
+    });
+    return e;
+  }
+
+  const originalHero=renderHero;
+  renderHero=function() {
+    originalHero();
+    const p=STATE.payload.portfolio,e=syncEmployer();
+    if(!e)return;
+    const s=p.summary,base=STATE.includeVehicles?s.net_worth_incl_vehicles:s.net_worth_ex_vehicles;
+    const pen=p.pension_model?p.pension_model.result.total_pv:0;
+    const label=document.querySelector('.hero-top .eyebrow');
+    if(label)label.textContent=STATE.includeExtended?'Net worth incl. pension + unvested (after-tax)':'Total Net Worth';
+    if(STATE.includeExtended){
+      $('hero-nw').textContent=fmtUSD(base+pen+e.afterTax);
+      $('hero-delta-note').textContent='Includes pension present value and estimated after-tax unvested equity'+(STATE.includeVehicles?' and vehicles':'')+'. Unvested amount is not discounted.';
+    }
+    const old=$('extended-hero');if(old)old.remove();
+    const el=document.createElement('div');
+    el.id='extended-hero';el.style.marginTop='10px';
+    el.innerHTML='<div class="pension-hero"><div><span class="kpi-label">Net worth incl. pension + unvested (after-tax)'+(STATE.includeVehicles?', with vehicles':'')+'</span><strong id="nw-extended">'+fmtUSD(base+pen+e.afterTax)+'</strong></div>'+
+      '<button type="button" class="btn-chip" id="extended-toggle" aria-pressed="'+(STATE.includeExtended?'true':'false')+'">'+(STATE.includeExtended?'Show default net worth':'Show this view at top')+'</button></div>';
+    ($('pension-hero')||$('kpi-grid')).insertAdjacentElement('afterend',el);
+    $('extended-toggle').addEventListener('click',()=>{STATE.includeExtended=!STATE.includeExtended;renderHero();});
+  };
+
+  function equityCardHtml() {
+    const p=STATE.payload.portfolio,e=syncEmployer();if(!e)return '';
+    const u=p.off_balance_sheet.unvested_equity,s=p.summary;
+    const pen=p.pension_model?p.pension_model.result.total_pv:0;
+    const opened=!!document.querySelector('#equity-editor[open]');
+    const field=(id,label,value,min,max,step,type)=>'<div class="edit-row"><label for="'+id+'" style="font-size:13px">'+esc(label)+'</label><input id="'+id+'" type="'+(type||'number')+'" '+(type==='date'?'':'min="'+min+'" max="'+max+'" step="'+step+'"')+' value="'+esc(value)+'"></div>';
+    const row=(label,ex,inc,id)=>'<tr><td>'+label+'</td><td class="num"'+(id?' id="'+id+'"':'')+'>'+fmtUSD(ex)+'</td><td class="num">'+fmtUSD(inc)+'</td></tr>';
+    const eqTh=e.rows.map(x=>'<tr><td>'+esc(equityMonth(x.date))+'<div class="muted" style="font-size:11px">'+esc(Number(x.weight.toFixed(1)))+'%</div></td><td class="num">'+fmtUSD(x.gross)+'</td><td class="num">'+fmtUSD(x.after_tax)+'</td><td class="num">'+fmtUSD(x.pv_after_tax)+'</td></tr>').join('');
+    return '<div class="card" id="unvested-equity"><h2>'+esc(u.name)+' <span class="badge">Excluded from headline</span></h2>'+
+      '<div class="kpi-grid">'+
+      '<div class="kpi"><div class="kpi-label">Gross value</div><div class="kpi-val" id="unv-gross">'+fmtUSD(e.gross)+'</div></div>'+
+      '<div class="kpi"><div class="kpi-label">Estimated after-tax value</div><div class="kpi-val" id="unv-net">'+fmtUSD(e.afterTax)+'</div><div class="kpi-sub">After '+esc(Number(u.tax_rate))+'% estimated tax ('+fmtUSD(e.estimatedTax)+')</div></div>'+
+      '<div class="kpi"><div class="kpi-label">Present value, gross</div><div class="kpi-val">'+fmtUSD(e.pvGross)+'</div><div class="kpi-sub">At '+esc(Number(u.discount_rate))+'%</div></div>'+
+      '<div class="kpi"><div class="kpi-label">Present value, after-tax</div><div class="kpi-val" id="unv-pv">'+fmtUSD(e.pvAfterTax)+'</div><div class="kpi-sub">At '+esc(Number(u.discount_rate))+'%</div></div></div>'+
+      '<h3 style="margin-top:14px">Vesting schedule <span class="badge badge-med">Assumed · editable</span></h3>'+
+      '<table class="table-mini" id="unv-schedule"><thead><tr><th>Vesting</th><th class="num">Gross</th><th class="num">After-tax</th><th class="num">After-tax PV</th></tr></thead><tbody>'+eqTh+'</tbody></table>'+
+      '<p class="muted" style="font-size:12px">'+esc(u.tax_note)+'</p><p class="muted" style="font-size:12px">'+esc(u.schedule_note)+' '+esc(u.discount_note)+'</p>'+
+      '<p class="muted" style="font-size:12px"><strong>Source:</strong> '+esc(u.source)+'</p>'+
+      '<details id="equity-editor"'+(opened?' open':'')+'><summary style="cursor:pointer;font-weight:700">Edit taxes, discount rate and vesting</summary>'+
+      field('unv-edit-gross','Gross value ($)',u.gross_value,0,100000000,100)+
+      field('unv-edit-tax','Combined tax rate (%)',u.tax_rate,0,100,.01)+
+      field('unv-edit-discount','Discount rate (%)',u.discount_rate,0,30,.01)+
+      u.schedule.map((x,i)=>field('unv-date-'+i,'Vesting date '+(i+1),x.date,0,0,0,'date')+
+        field('unv-weight-'+i,'Vesting share '+(i+1)+' (%)',Number((Number(x.weight)/u.schedule.reduce((a,b)=>a+Number(b.weight),0)*100).toFixed(4)),0,100,.01)).join('')+
+      '<div id="unv-error" class="lock-status error" style="text-align:left"></div>'+
+      '<div class="edit-actions"><button type="button" class="btn-ghost pen-btn" id="unv-apply">Apply equity changes</button></div><p class="muted" style="font-size:12px">Export an encrypted file from Edit &amp; Export to keep changes.</p></details>'+
+      '<h3 style="margin-top:16px">Net worth views</h3><table class="table-mini"><thead><tr><th></th><th class="num">Excl. vehicles</th><th class="num">Incl. vehicles</th></tr></thead><tbody>'+
+      row('Default net worth',s.net_worth_ex_vehicles,s.net_worth_incl_vehicles)+
+      row('Incl. pension',s.net_worth_ex_vehicles+pen,s.net_worth_incl_vehicles+pen)+
+      row('Incl. pension + unvested (after-tax)',s.net_worth_ex_vehicles+pen+e.afterTax,s.net_worth_incl_vehicles+pen+e.afterTax)+
+      row('Incl. pension + after-tax unvested PV',s.net_worth_ex_vehicles+pen+e.pvAfterTax,s.net_worth_incl_vehicles+pen+e.pvAfterTax)+
+      '</tbody></table></div>';
+  }
+
+  const originalOverview=renderOverview;
+  renderOverview=function() {
+    originalOverview();
+    const p=STATE.payload.portfolio;
+    if(!equityCalc(p))return;
+    const html=equityCardHtml();
+    const target=$('unvested-placeholder');
+    if(target)target.remove();
+    Array.from($('tab-overview').querySelectorAll('h3')).forEach(h=>{
+      if(h.firstChild && h.firstChild.textContent===p.off_balance_sheet.unvested_equity.name)h.parentElement.remove();
+    });
+    const grid=$('tab-overview').querySelector('.grid-2');
+    if(grid)grid.insertAdjacentHTML('afterend',html);else $('tab-overview').insertAdjacentHTML('beforeend',html);
+    const btn=$('unv-apply');
+    btn.addEventListener('click',()=>{
+      const u=p.off_balance_sheet.unvested_equity,err=$('unv-error');
+      const num=(id,min,max)=>{
+        const raw=$(id).value.trim(),v=Number(raw);
+        if(raw===''||!Number.isFinite(v)||v<min||v>max)throw new Error('Enter a value from '+min+' to '+max+'.');
+        return v;
+      };
+      try{
+        const gross=num('unv-edit-gross',0,100000000),tax=num('unv-edit-tax',0,100),dr=num('unv-edit-discount',0,30);
+        const schedule=u.schedule.map((x,i)=>{
+          const date=$('unv-date-'+i).value;
+          if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||Number.isNaN(Date.parse(date+'T00:00:00Z')))throw new Error('Enter a valid vesting date.');
+          return {date,weight:num('unv-weight-'+i,0,100)};
+        });
+        const sum=schedule.reduce((s,x)=>s+x.weight,0);
+        if(Math.abs(sum-100)>.01)throw new Error('Vesting shares must add up to 100%.');
+        Object.assign(u,{gross_value:gross,tax_rate:tax,discount_rate:dr,schedule});
+        $('equity-editor').open=true;
+        syncEmployer();
+        renderHero();renderOverview();renderConcentration();renderEditor();
+        appendKidsCards();appendPensionOverview();
+      }catch(ex){err.textContent=ex.message;}
+    });
+  };
+
+  function employerCardHtml() {
+    const p=STATE.payload.portfolio,e=syncEmployer();if(!e)return '';
+    const jj=p.concentration.jj_exposure,u=p.off_balance_sheet.unvested_equity;
+    const row=(a,b,id)=>'<tr><td>'+a+'</td><td class="num"'+(id?' id="'+id+'"':'')+'>'+fmtUSD(b)+'</td></tr>';
+    return '<div class="card" id="employer-exposure"><h2>Single-Employer Concentration <span class="badge badge-high">'+jj.total_employer_pct+'% of expanded assets</span></h2>'+
+      '<div class="kpi-grid"><div class="kpi"><div class="kpi-label">Employer stock + unvested equity</div><div class="kpi-val" id="employer-equity">'+fmtUSD(jj.equity_plus_unvested)+'</div><div class="kpi-sub" id="employer-equity-pct">'+jj.equity_plus_unvested_pct+'% of investable assets plus unvested equity</div></div>'+
+      '<div class="kpi"><div class="kpi-label">Total employer exposure</div><div class="kpi-val" id="employer-total">'+fmtUSD(jj.total_employer_exposure)+'</div><div class="kpi-sub">Includes pension present value and annual compensation</div></div></div>'+
+      '<table class="table-mini" style="margin-top:12px"><tbody>'+
+      row('Stock held in retirement account',jj.direct_401k_stock)+
+      (jj.other_held_employer_stock?row('Employer stock held elsewhere',jj.other_held_employer_stock):'')+
+      row('Unvested equity, full gross value',e.gross)+
+      row('Pension present value',jj.pension_pv)+
+      row('Annual compensation <div class="muted" style="font-size:11px">'+esc(jj.human_capital)+'</div>',jj.annual_compensation)+
+      '<tr><td><strong>Total</strong></td><td class="num"><strong>'+fmtUSD(jj.total_employer_exposure)+'</strong></td></tr></tbody></table>'+
+      '<p class="muted" style="font-size:12px">Total employer exposure is '+jj.total_employer_pct+'% of '+fmtUSD(jj.total_employer_denominator)+'. '+esc(jj.definition)+' Source: '+esc(u.source)+'.</p></div>';
+  }
+  const originalConcentration=renderConcentration;
+  renderConcentration=function() {
+    originalConcentration();
+    const html=employerCardHtml();if(!html)return;
+    const old=$('legacy-employer-card');
+    if(old)old.outerHTML=html;
+  };
+
+  const ALLOCATION_CLASSES=[
+    'Taxable brokerage (holdings unknown)','US Large Cap','Small/Mid/EM','Single Stocks',
+    'J&J Concentration','Bonds','Cash','Bitcoin','Other Crypto','Gold / precious metals'
+  ];
+  const originalAccounts=renderAccounts;
+  renderAccounts=function() {
+    originalAccounts();
+    const p=STATE.payload.portfolio;
+    // Account identifiers are displayed only with their final four digits.
+    p.accounts.forEach(a=>{
+      const card=Array.from($('tab-accounts').querySelectorAll('[data-acc]')).find(el=>el.getAttribute('data-acc')===a.id);
+      if(!card)return;
+      const meta=card.querySelector('.acc-meta');
+      if(meta&&a.account_last4)meta.insertAdjacentHTML('beforeend','<span class="badge">…'+esc(String(a.account_last4).slice(-4))+'</span>');
+    });
+  };
+
+  const originalEditor=renderEditor;
+  renderEditor=function() {
+    originalEditor();
+    const p=STATE.payload.portfolio;
+    p.accounts.filter(a=>a.editable_allocation).forEach(a=>{
+      const total=Number(a.current_value)||0;
+      const values={};
+      a.holdings.forEach(h=>values[h.asset_class]=(values[h.asset_class]||0)+(Number(h.value)||0));
+      const el=document.createElement('div');el.className='card allocation-editor';
+      el.innerHTML='<h2>'+esc(a.name)+' allocation</h2><p class="muted">Allocate the current balance of '+fmtUSD2(total)+'. Percentages must add up to 100%. Apply any balance change first.</p>'+
+        ALLOCATION_CLASSES.map((c,i)=>'<div class="edit-row"><label for="alloc-'+i+'" style="font-size:13px">'+esc(c)+' (%)</label><input type="number" min="0" max="100" step="0.01" id="alloc-'+i+'" data-alloc="'+esc(c)+'" value="'+Number((total?(values[c]||0)/total*100:(i===0?100:0)).toFixed(4))+'"></div>').join('')+
+        '<div class="alloc-error lock-status error" style="text-align:left"></div><div class="edit-actions"><button type="button" class="btn-ghost pen-btn" id="alloc-apply">Apply allocation</button></div><p class="muted" style="font-size:12px">Export an encrypted file below to keep changes.</p>';
+      $('tab-editor').appendChild(el);
+      el.querySelector('#alloc-apply').addEventListener('click',()=>{
+        const entries=Array.from(el.querySelectorAll('[data-alloc]')).map(inp=>({c:inp.getAttribute('data-alloc'),raw:inp.value.trim(),v:Number(inp.value)}));
+        const er=el.querySelector('.alloc-error');
+        if(entries.some(x=>x.raw===''||!Number.isFinite(x.v)||x.v<0||x.v>100)){er.textContent='Enter percentages from 0 to 100.';return;}
+        const sum=entries.reduce((s,x)=>s+x.v,0);
+        if(Math.abs(sum-100)>.01){er.textContent='Allocation must add up to 100%. Current total: '+Number(sum.toFixed(2))+'%.';return;}
+        const positive=entries.filter(x=>x.v>0),balance=Number(a.current_value)||0;
+        let remaining=ER2(balance);
+        a.holdings=positive.map((x,i)=>{
+          const v=i===positive.length-1?ER2(remaining):ER2(balance*x.v/sum);
+          remaining=ER2(remaining-v);
+          const crypto=x.c==='Bitcoin'||x.c==='Other Crypto';
+          return {name:x.c,ticker:x.c==='J&J Concentration'?'JNJ':'',asset_class:x.c,value:v,
+            crypto_proxy:crypto,...(crypto?{crypto_kind:x.c}:{}),jj_exposure:x.c==='J&J Concentration',
+            source:'Allocation entered in app'};
+        });
+        a.allocation_updated=new Date().toLocaleDateString('en-CA');
+        a.notes='Allocation entered in app. Cost basis remains unknown.';
+        recomputePortfolio();renderAll();
+      });
+    });
+    const u=p.off_balance_sheet&&p.off_balance_sheet.unvested_equity;
+    if(u&&u.gross_value!==undefined){
+      $('tab-editor').firstElementChild.insertAdjacentHTML('beforeend','<p class="muted">Edit unvested equity taxes and vesting in the Overview section.</p>');
+    }
+  };
+
+
+  const originalPensionResults=renderPensionResults;
+  renderPensionResults=function() {
+    originalPensionResults();
+    renderConcentration();
+  };
 })();
