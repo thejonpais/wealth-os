@@ -192,7 +192,6 @@
     const btcAcc = p.accounts.find((a) => a.id === "bitcoin-spot");
     const btcQty = (btcAcc && btcAcc.holdings && btcAcc.holdings[0] && btcAcc.holdings[0].quantity) || 0;
     const btcPx = (btcAcc && btcAcc.holdings && btcAcc.holdings[0] && btcAcc.holdings[0].live_price) || (p.live_quotes && p.live_quotes["BTC-USD"] && p.live_quotes["BTC-USD"].price) || 0;
-    const empPx = (p.live_quotes && p.live_quotes["JNJ"] && p.live_quotes["JNJ"].price) || 0;
     const accRows = p.accounts.filter((a) => a.id !== "bitcoin-spot").map((a) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(a.name) + '</div><div class="muted" style="font-size:11px">' + esc(a.tax_bucket) + " · current " + fmtUSD(a.current_value) + '</div></div><input type="number" step="100" data-edit-acc="' + esc(a.id) + '" value="' + Math.round(a.current_value) + '"></div>').join("");
     const vehRows = (p.vehicles || []).map((v) => '<div class="edit-row"><div><div style="font-weight:700;font-size:13px">' + esc(v.name) + '</div><div class="muted" style="font-size:11px">Estimated private-party value</div></div><input type="number" step="250" data-edit-veh="' + esc(v.id) + '" value="' + Math.round(v.estimated_value) + '"></div>').join("");
     $("tab-editor").innerHTML = '<div class="card"><h2>Update Balances &amp; Re-Encrypt Vault</h2><p class="muted" style="margin-top:0">Edit any balance, BTC quantity, vehicle estimate, or unvested equity grant. Apply to recalculate live, then export a freshly encrypted <code>vault.enc.json</code>.</p><h3 style="margin-top:14px">Bitcoin Quantity (Live @ ' + fmtUSD2(btcPx) + ')</h3><div class="edit-row"><div><div style="font-weight:700;font-size:13px">BTC Holdings (Exact Qty)</div><div class="muted" style="font-size:11px">Multiplied by live BTC-USD</div></div><input type="number" step="0.01" id="edit-btc-qty" value="' + btcQty + '"></div><h3 style="margin-top:16px">Account Balances ($)</h3>' + accRows + '<h3 style="margin-top:16px">Vehicles ($)</h3>' + vehRows + '<div class="edit-actions"><button type="button" id="apply-edits-btn" class="btn-primary">Apply Changes Locally</button><button type="button" id="export-vault-btn" class="btn-ghost" style="padding:13px 16px;color:var(--accent);border-color:rgba(94,234,212,0.4)">Export Encrypted vault.enc.json</button></div><div id="edit-status" class="lock-status" style="text-align:left"></div></div>';
@@ -772,10 +771,6 @@
     if(old)old.outerHTML=html;
   };
 
-  const ALLOCATION_CLASSES=[
-    'Taxable brokerage (holdings unknown)','US Large Cap','Small/Mid/EM','Single Stocks',
-    'J&J Concentration','Bonds','Cash','Bitcoin','Other Crypto','Gold / precious metals'
-  ];
   const originalAccounts=renderAccounts;
   renderAccounts=function() {
     originalAccounts();
@@ -794,6 +789,10 @@
     originalEditor();
     const p=STATE.payload.portfolio;
     p.accounts.filter(a=>a.editable_allocation).forEach(a=>{
+  const ALLOCATION_CLASSES=Array.from(new Set([
+    ...STATE.payload.portfolio.accounts.flatMap(a=>a.holdings.map(h=>h.asset_class)),
+    'US Large Cap','Small/Mid/EM','Single Stocks','Bonds','Cash','Bitcoin','Other Crypto'
+  ].filter(c=>c!=='Real Estate Equity'&&c!=='Unclassified retirement assets')));
       const total=Number(a.current_value)||0;
       const values={};
       a.holdings.forEach(h=>values[h.asset_class]=(values[h.asset_class]||0)+(Number(h.value)||0));
@@ -814,8 +813,8 @@
           const v=i===positive.length-1?ER2(remaining):ER2(balance*x.v/sum);
           remaining=ER2(remaining-v);
           const crypto=x.c==='Bitcoin'||x.c==='Other Crypto';
-          return {name:x.c,ticker:x.c==='J&J Concentration'?'JNJ':'',asset_class:x.c,value:v,
-            crypto_proxy:crypto,...(crypto?{crypto_kind:x.c}:{}),jj_exposure:x.c==='J&J Concentration',
+          return {name:x.c,ticker:'',asset_class:x.c,value:v,
+            crypto_proxy:crypto,...(crypto?{crypto_kind:x.c}:{}),jj_exposure:p.accounts.flatMap(z=>z.holdings).some(h=>h.jj_exposure&&h.asset_class===x.c),
             source:'Allocation entered in app'};
         });
         a.allocation_updated=new Date().toLocaleDateString('en-CA');
