@@ -681,13 +681,17 @@
     const opened=!!document.querySelector('#equity-editor[open]');
     const field=(id,label,value,min,max,step,type)=>'<div class="edit-row"><label for="'+id+'" style="font-size:13px">'+esc(label)+'</label><input id="'+id+'" type="'+(type||'number')+'" '+(type==='date'?'':'min="'+min+'" max="'+max+'" step="'+step+'"')+' value="'+esc(value)+'"></div>';
     const row=(label,ex,inc,id)=>'<tr><td>'+label+'</td><td class="num"'+(id?' id="'+id+'"':'')+'>'+fmtUSD(ex)+'</td><td class="num">'+fmtUSD(inc)+'</td></tr>';
-    const eqTh=e.rows.map(x=>'<tr><td>'+esc(equityMonth(x.date))+'<div class="muted" style="font-size:11px">'+esc(Number(x.weight.toFixed(1)))+'%</div></td><td class="num">'+fmtUSD(x.gross)+'</td><td class="num">'+fmtUSD(x.after_tax)+'</td><td class="num">'+fmtUSD(x.pv_after_tax)+'</td></tr>').join('');
+    const eqTh=e.rows.map(x=>'<tr><td>'+esc(equityMonth(x.date))+'<div class="muted" style="font-size:11px">'+esc(Number(x.weight.toFixed(1)))+'%</div></td><td class="num">'+fmtUSD(x.gross)+((p.off_balance_sheet.unvested_equity.components||[]).map(c=>'<div class="muted" style="font-size:11px">'+esc(c.name.split(' (')[0])+': '+fmtUSD(x.gross*Number(c.weight))+'</div>').join(''))+'</td><td class="num">'+fmtUSD(x.after_tax)+'</td><td class="num">'+fmtUSD(x.pv_after_tax)+'</td></tr>').join('');
     return '<div class="card" id="unvested-equity"><h2>'+esc(u.name)+' <span class="badge">Excluded from headline</span></h2>'+
       '<div class="kpi-grid">'+
       '<div class="kpi"><div class="kpi-label">Gross value</div><div class="kpi-val" id="unv-gross">'+fmtUSD(e.gross)+'</div></div>'+
       '<div class="kpi"><div class="kpi-label">Estimated after-tax value</div><div class="kpi-val" id="unv-net">'+fmtUSD(e.afterTax)+'</div><div class="kpi-sub">After '+esc(Number(u.tax_rate))+'% estimated tax ('+fmtUSD(e.estimatedTax)+')</div></div>'+
       '<div class="kpi"><div class="kpi-label">Present value, gross</div><div class="kpi-val">'+fmtUSD(e.pvGross)+'</div><div class="kpi-sub">At '+esc(Number(u.discount_rate))+'%</div></div>'+
       '<div class="kpi"><div class="kpi-label">Present value, after-tax</div><div class="kpi-val" id="unv-pv">'+fmtUSD(e.pvAfterTax)+'</div><div class="kpi-sub">At '+esc(Number(u.discount_rate))+'%</div></div></div>'+
+      (u.components&&u.components.length?'<h3 style="margin-top:14px">Award breakdown</h3><table class="table-mini" id="unv-components"><thead><tr><th>Award</th><th class="num">Gross</th><th class="num">Tax at vesting</th><th class="num">Tax later</th><th class="num">After-tax</th></tr></thead><tbody>'+
+      u.components.map(c=>{const g=ER2(e.gross*Number(c.weight)),tx=ER2(g*Number(u.tax_rate)/100),deferred=c.id==='options';
+        return '<tr><td><strong>'+esc(c.name)+'</strong><div class="muted" style="font-size:11px">'+esc(c.timing)+'</div></td><td class="num">'+fmtUSD(g)+'</td><td class="num">'+fmtUSD(deferred?0:tx)+'</td><td class="num">'+fmtUSD(deferred?tx:0)+'</td><td class="num">'+fmtUSD(g-tx)+'</td></tr>';}).join('')+
+      '</tbody></table>':'')+
       '<h3 style="margin-top:14px">Vesting schedule <span class="badge badge-med">Assumed · editable</span></h3>'+
       '<table class="table-mini" id="unv-schedule"><thead><tr><th>Vesting</th><th class="num">Gross</th><th class="num">After-tax</th><th class="num">After-tax PV</th></tr></thead><tbody>'+eqTh+'</tbody></table>'+
       '<p class="muted" style="font-size:12px">'+esc(u.tax_note)+'</p><p class="muted" style="font-size:12px">'+esc(u.schedule_note)+' '+esc(u.discount_note)+'</p>'+
@@ -720,7 +724,7 @@
       if(h.firstChild && h.firstChild.textContent===p.off_balance_sheet.unvested_equity.name)h.parentElement.remove();
     });
     const grid=$('tab-overview').querySelector('.grid-2');
-    if(grid)grid.insertAdjacentHTML('afterend',html);else $('tab-overview').insertAdjacentHTML('beforeend',html);
+    if(grid)grid.insertAdjacentHTML('afterend',html+protectionCardsHtml());else $('tab-overview').insertAdjacentHTML('beforeend',html+protectionCardsHtml());
     const btn=$('unv-apply');
     btn.addEventListener('click',()=>{
       const u=p.off_balance_sheet.unvested_equity,err=$('unv-error');
@@ -746,6 +750,29 @@
       }catch(ex){err.textContent=ex.message;}
     });
   };
+
+  function protectionCardsHtml() {
+    const p=STATE.payload.portfolio,cfg=p.cash_reserve_config;
+    if(!cfg)return '';
+    let total=0,domestic=0;
+    p.accounts.forEach(a=>a.holdings.forEach(h=>{
+      if(h.asset_class==='Cash'){const v=Number(h.value)||0;total+=v;if(!a.foreign&&h.ticker!==cfg.stable_ticker)domestic+=v;}
+    }));
+    const monthly=(p.owner_profile&&p.owner_profile.monthly_expenses&&p.owner_profile.monthly_expenses.total)||0;
+    const rows=cfg.targets.map(x=>{
+      const pct=x.amount?Math.min(100,total/x.amount*100):0;
+      return '<tr><td>'+esc(x.label)+' ('+fmtUSD(x.amount)+')<div style="height:6px;background:rgba(255,255,255,.1);border-radius:4px;margin-top:5px"><div style="height:6px;width:'+pct.toFixed(1)+'%;background:#5eead4;border-radius:4px"></div></div></td><td class="num">'+pct.toFixed(1)+'%</td><td class="num">'+(total>=x.amount?'Funded':fmtUSD(x.amount-total)+' to go')+'</td></tr>';
+    }).join('');
+    let out='<div class="card" id="cash-reserve"><h2>'+esc(cfg.title)+' <span class="badge">'+fmtUSD(total)+'</span></h2><p class="muted">'+
+      (monthly?(total/monthly).toFixed(1)+' months of spending at '+fmtUSD(monthly)+'/month. Domestic bank and brokerage cash: '+fmtUSD(domestic)+' ('+(domestic/monthly).toFixed(1)+' months). ':'')+
+      esc(cfg.note)+'</p><table class="table-mini"><tbody>'+rows+'</tbody></table></div>';
+    if(p.insurance){
+      const i=p.insurance;
+      out+='<div class="card" id="insurance-card"><h2>Insurance &amp; Retirement Contributions</h2><p class="muted"><strong>'+esc(i.group_life_assumption)+'</strong><br>'+esc(i.group_ltd)+'. '+esc(i.notes)+'</p><p class="muted">'+esc(i.recommendation)+'</p>'+
+      (p.backdoor_roth?'<p class="muted" id="backdoor-roth"><strong>'+esc(p.backdoor_roth.year)+' Backdoor Roth: '+esc(p.backdoor_roth.status)+'</strong> — '+fmtUSD(p.backdoor_roth.per_spouse)+' for each spouse, '+fmtUSD(p.backdoor_roth.total)+' total. '+esc(p.backdoor_roth.source)+'</p>':'')+'</div>';
+    }
+    return out;
+  }
 
   function employerCardHtml() {
     const p=STATE.payload.portfolio,e=syncEmployer();if(!e)return '';
