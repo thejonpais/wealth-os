@@ -922,6 +922,43 @@
     return '<div class="card" id="where-to-retire"><h2>' + esc(loc.title) + '</h2><p class="muted">' + esc(loc.intro) + '</p>' + table + verdicts + '</div>' + details + flags + assumptions;
   }
 
+  function housingScenariosHtml(p55) {
+    const h = p55.numbers && p55.numbers.housing_scenarios;
+    if (!h) return '';
+    const exact = n => '$' + Number(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    const pct = n => Number(n).toFixed(1) + '%';
+    const cell = (label, value) => '<td><span class="loc-mobile-label">' + label + '</span>' + value + '</td>';
+    const r = h.refi.options;
+    const monthly = {
+      carry: [h.carry.monthly, 'through ' + h.carry.end],
+      refi: [r[0].monthly, 'from ' + h.refi.date],
+      downsize: [h.downsize.new_monthly_payment, 'on new loan, today\'s $'],
+      combo: [h.combo.new_monthly_payment, 'on new loan after downsizing, today\'s $'],
+      downsize_cash: [0, 'no mortgage after downsizing']
+    };
+    const rows = Object.keys(h.scenarios).map(k => {
+      const s = h.scenarios[k], v = s.runs;
+      const freed = h.downsize_by_age[k] ? h.downsize_by_age[k]['55'].freed_equity : null;
+      const pay = monthly[k] || [0, ''];
+      return '<tr data-housing="' + esc(k) + '"><td><strong>' + esc(s.name) + '</strong></td>' +
+        cell('Success at 55 / 56 / 57', '<strong>' + pct(v['55'].success_rate_pct) + '</strong> / ' + pct(v['56'].success_rate_pct) + ' / ' + pct(v['57'].success_rate_pct)) +
+        cell('Projected at 55', fmtUSD(v['55'].median_at_retire)) +
+        cell('Required at 55', fmtUSD(s.required_at_55)) +
+        cell('Monthly P&I', exact(pay[0]) + '<div class="muted" style="font-size:11px">' + esc(pay[1]) + '</div>') +
+        cell('Freed at retirement', freed === null ? 'Home kept' : fmtUSD(freed)) + '</tr>';
+    }).join('');
+    const refs = r.map(o => '<tr><td><strong>' + esc(o.term) + '</strong> at ' + Number(o.rate_pct).toFixed(3) + '%</td>' +
+      cell('Monthly P&I', exact(o.monthly)) +
+      cell('Interest saved', fmtUSD(o.interest_saved)) +
+      cell('Break-even', o.break_even_months == null ? 'No monthly savings' : Number(o.break_even_months).toFixed(1) + ' months') +
+      cell('Ends', esc(o.end)) + '</tr>').join('');
+    return '<div class="card" id="p55-housing"><h2>Housing Scenarios <span class="badge">Refi watch: act if 30-yr &lt; 4%</span></h2>' +
+      '<p class="muted">The baseline carries the current mortgage with no extra principal. Success rates use 10,000 paths. Portfolio and home-sale figures are in today\'s dollars.</p>' +
+      '<div style="overflow-x:auto"><table class="table-mini loc-table"><thead><tr><th>Scenario</th><th>Success at 55 / 56 / 57</th><th>Projected at 55</th><th>Required at 55 (90%)</th><th>Monthly P&amp;I</th><th>Freed at retirement</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<h3 style="margin-top:14px">Illustrative refinance: ' + esc(h.refi.date) + '</h3><p class="muted">Balance ' + fmtUSD(h.refi.balance) + '; closing costs ' + fmtUSD(h.refi.closing_costs) + ' (' + Number(h.refi.closing_pct) + '%). Interest saved is nominal, before closing costs.</p>' +
+      '<div style="overflow-x:auto"><table class="table-mini loc-table"><thead><tr><th>Term</th><th>Monthly P&amp;I</th><th>Interest saved</th><th>Break-even</th><th>Ends</th></tr></thead><tbody>' + refs + '</tbody></table></div></div>';
+  }
+
   function renderPlan55() {
     const root = $("tab-plan55");
     const p55 = STATE.payload && STATE.payload.plan_to_55;
@@ -938,16 +975,15 @@
     const surplus = projPool - adjReqPool;
     const adjSuccess = Math.max(5, Math.min(99.5, Number(ed.base_success_55 || 0) - (dTravel / 10000) * 2.4 - (dHc / 10000) * 1.4));
     const mcRows = [
-      ["Retire at 55 (Pay off mortgage)", mc.retire_55_payoff],
-      ["Retire at 55 (Carry mortgage)", mc.retire_55_carry],
-      ["Retire at 56 (Pay off mortgage)", mc.retire_56_payoff],
-      ["Retire at 57 (Pay off mortgage)", mc.retire_57_payoff],
+      ["Retire at 55 (Carry mortgage, baseline)", mc.retire_55_carry],
+      ["Retire at 56 (Carry mortgage, baseline)", mc.retire_56_carry],
+      ["Retire at 57 (Carry mortgage, baseline)", mc.retire_57_carry],
       ["Retire at 50 (Base)", mc.retire_50_base],
       ["Retire at 50 (Stretch)", mc.retire_50_stretch],
       ["-30% Crash at 54 (Protected)", mc.crash_30_protected],
       ["-30% Crash at 54 (Unprotected)", mc.crash_30_unprotected],
-      ["Inflation 2.5% (Age 55 Payoff)", mc.inflation_2_5],
-      ["Inflation 3.0% (Age 55 Payoff)", mc.inflation_3_0],
+      ["Inflation 2.5% (Age 55 Baseline)", mc.inflation_2_5],
+      ["Inflation 3.0% (Age 55 Baseline)", mc.inflation_3_0],
     ].filter(x => x[1]).map(([label, r]) =>
       '<tr><td>' + esc(label) + '</td><td class="num"><strong>' + Number(r.success_rate_pct).toFixed(1) + '%</strong></td><td class="num">' + fmtUSD(r.median_at_retire) + '</td><td class="num">' + fmtUSD(r.median_at_95) + '</td></tr>'
     ).join("");
@@ -977,11 +1013,12 @@
       '<div class="kpi-grid">' +
       '<div class="kpi"><div class="kpi-label">Required Portfolio @ 55 (90%)</div><div class="kpi-val" id="p55-req">' + fmtUSD(adjReqPool) + '</div><div class="kpi-sub">Ex-core crypto &amp; 529s (today\x27s $)</div></div>' +
       '<div class="kpi"><div class="kpi-label">Projected Median @ 55</div><div class="kpi-val" id="p55-proj">' + fmtUSD(projPool) + '</div><div class="kpi-sub" id="p55-surplus">' + (surplus >= 0 ? '+' : '') + fmtUSD(surplus) + ' vs 90% target</div></div>' +
-      '<div class="kpi"><div class="kpi-label">Total NW @ 55 (Ex-Crypto)</div><div class="kpi-val">' + fmtUSD(projPool + Number(ed.home_equity_55 || 0)) + '</div><div class="kpi-sub">Incl. paid-off home</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Total NW @ 55 (Ex-Crypto)</div><div class="kpi-val">' + fmtUSD(projPool + Number(ed.home_equity_55 || 0)) + '</div><div class="kpi-sub">Incl. home equity after mortgage</div></div>' +
       '<div class="kpi"><div class="kpi-label">10,000-Path Success @ 55</div><div class="kpi-val" id="p55-prob">' + adjSuccess.toFixed(1) + '%</div><div class="kpi-sub">Planning horizon: age 95</div></div></div>' +
       '<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border)"><h3>Interactive Assumptions (Today\x27s $)</h3>' +
       '<div class="edit-row"><label for="p55-travel" style="font-size:13px">Extra travel budget, ages 55–75 ($/yr)</label><input id="p55-travel" type="number" min="0" max="150000" step="1000" value="' + travelVal + '"></div>' +
       '<div class="edit-row"><label for="p55-hc" style="font-size:13px">Retiree medical premium, ages 55–65 ($/yr)</label><input id="p55-hc" type="number" min="0" max="60000" step="500" value="' + hcVal + '"></div></div></div>' +
+      housingScenariosHtml(p55) +
       '<div class="card"><h2>The Plan in 10 Bullets</h2><ol style="padding-left:20px;margin:0;font-size:13.5px">' + bulletsHtml + '</ol></div>' +
       '<div class="card"><h2>Monte Carlo Simulation (10,000 Paths, Real $)</h2><table class="table-mini" id="p55-mc"><thead><tr><th>Scenario</th><th class="num">Success</th><th class="num">Med @ Ret</th><th class="num">Med @ 95</th></tr></thead><tbody>' + mcRows + '</tbody></table>' +
       '<h3 style="margin-top:16px">Core Crypto Upside Scenarios (Untouchable in Base Plan)</h3><table class="table-mini"><thead><tr><th>Scenario (65% Vol)</th><th class="num">10th %ile</th><th class="num">Median @ 55</th><th class="num">90th %ile</th></tr></thead><tbody>' + btcRows + '</tbody></table></div>' +
