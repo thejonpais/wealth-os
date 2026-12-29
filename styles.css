@@ -447,3 +447,12 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(94, 234, 2
   color: var(--muted);
   opacity: 0.8;
 }
+
+.pension-hero{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center;margin-top:10px;padding:12px;border:1px solid var(--border);border-radius:14px;background:rgba(11,16,32,.55)}
+.pension-hero strong{display:block;font-size:18px;margin-top:2px}
+.pension-hero button{grid-column:1/-1;justify-self:start}
+@media(min-width:720px){.pension-hero{grid-template-columns:1fr 1fr auto}.pension-hero button{grid-column:auto}}
+.pen-select{width:100%;padding:12px;border-radius:12px;border:1px solid var(--border);background:#17203e;color:var(--text);font-size:16px}
+.pen-wide{grid-template-columns:1fr 1.3fr!important}
+.pen-btn{padding:12px 14px;flex:1 1 auto;white-space:normal}
+#tab-pension .table-mini td,#tab-pension .table-mini th{padding:8px 3px}

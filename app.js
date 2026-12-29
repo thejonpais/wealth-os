@@ -113,7 +113,7 @@
     const legend = segs.map((s) => '<div class="legend-row"><div class="legend-left"><span class="dot" style="background:' + s.color + '"></span><span class="legend-name">' + esc(s.label) + '</span></div><div class="legend-right">' + fmtUSD(s.val) + '<span class="legend-pct">' + s.pct + "%</span></div></div>").join("");
     return '<div class="chart-wrap">' + svg + '<div class="legend">' + legend + "</div></div>";
   }
-  function renderHero() {
+  function renderHeroBase() {
     const p = STATE.payload.portfolio, s = p.summary;
     const nw = STATE.includeVehicles ? s.net_worth_incl_vehicles : s.net_worth_ex_vehicles;
     $("asof-label").textContent = "As of " + (p.generated_at_et || p.as_of);
@@ -125,6 +125,7 @@
       '<div class="kpi"><div class="kpi-label">Tax-Advantaged</div><div class="kpi-val">' + fmtUSD(s.tax_advantaged) + '</div><div class="kpi-sub">Roth, HSA, 529, Ret.</div></div>' +
       '<div class="kpi"><div class="kpi-label">Real Estate Equity</div><div class="kpi-val">' + fmtUSD(s.real_estate_equity) + '</div><div class="kpi-sub">Illiquid · ' + fmtUSD(s.total_debt) + " debt</div></div>";
   }
+  function renderHero() { renderHeroBase(); renderPensionHero(); }
   function renderOverview() {
     const p = STATE.payload.portfolio;
     const off = p.off_balance_sheet || {}, pen = off.pension || {}, unv = off.unvested_equity || {};
@@ -206,7 +207,7 @@
       const strike = Math.max(0, parseFloat($("edit-opt-strike").value) || 0);
       const estUnv = rsu * empPx + opt * Math.max(0, empPx - strike);
       p.off_balance_sheet.unvested_equity = { ...unv, rsu_shares: rsu, option_shares: opt, option_strike: strike, estimated_value: Math.round(estUnv * 100) / 100, status: estUnv > 0 ? "Updated in-app" : unv.status };
-      applyKidsEdits(); recomputePortfolio(); renderHero(); renderOverview(); renderAccounts(); renderConcentration(); appendKidsCards();
+      applyKidsEdits(); recomputePortfolio(); renderHero(); renderOverview(); renderAccounts(); renderConcentration(); appendKidsCards(); appendPensionOverview(); renderPension();
       $("edit-status").textContent = "Changes applied locally! Click Export Encrypted vault.enc.json to save.";
     });
     $("export-vault-btn").addEventListener("click", async () => {
@@ -290,8 +291,194 @@
     updateKids();
   }
 
-  function renderAllBase() { renderHero(); renderOverview(); renderAccounts(); renderConcentration(); renderAdvisor(); renderEditor(); }
-  function renderAll() { renderAllBase(); appendKidsCards(); }
+
+  // Pension estimate. All personal values and assumptions come from the encrypted payload.
+  function pensionCalc(c, discountOverride = null) {
+    const day = 86400000;
+    const D = (s) => { const [y,m,d] = s.split('-').map(Number); return Date.UTC(y,m-1,d); };
+    const Y = (a,b) => (b-a)/day/365.25;
+    const today = D(c.valuation_date), birthParts = c.birth_date.split('-').map(Number);
+    const startAge = parseInt(c.start_age,10);
+    const totalMonths = birthParts[0]*12 + birthParts[1]-1 + Math.round(startAge*12);
+    const sy = Math.floor(totalMonths/12), sm = totalMonths%12;
+    const start = Date.UTC(sy,sm,Math.min(birthParts[2],28));
+    const years = Math.max(0,Y(today,start));
+    const df = (t) => {
+      t=Math.max(0,t);
+      let r;
+      if(discountOverride!==null) r=Number(discountOverride)/100;
+      else if(c.discount_mode==='irs') r=Number(t<=5?c.irs_rates[0]:t<=20?c.irs_rates[1]:c.irs_rates[2])/100;
+      else r=Number(c.discount_rate)/100;
+      return Math.pow(1+r,-t);
+    };
+    let annuity=0;
+    const n=Math.max(0,(Number(c.life_expectancy)-startAge)*12);
+    for(let k=0;k<n-1e-9;k++){
+      const frac=Math.min(1,n-k);
+      annuity += Number(c.monthly_benefit)*Math.pow(1+Number(c.cola)/100,Math.floor(k/12))*frac*df(years+k/12);
+    }
+    const eligible=Number(c.base_salary)*(1+(c.include_bonus?Number(c.bonus_pct)/100:0));
+    let credits=0,lump=0;
+    const schedule=[];
+    for(let y=parseInt(c.credit_start_year,10);y<=sy;y++){
+      const a=Date.UTC(y,0,1),b=Math.min(Date.UTC(y+1,0,1),start);
+      if(b<=a)continue;
+      const fraction=Y(a,b)/Y(a,Date.UTC(y+1,0,1));
+      const pay=eligible*Math.pow(1+Number(c.pay_growth)/100,Math.max(0,y-Number(c.pay_base_year)));
+      const credit=pay*Number(c.credit_pct)/100*fraction;
+      const value=credit*Math.pow(1+Number(c.interest_rate)/100,Math.max(0,Y(b,start)));
+      credits+=credit;lump+=value;
+      schedule.push({year:y,fraction,credit,value_at_retirement:value});
+    }
+    lump*=1-Number(c.early_reduction||0)/100;
+    const creditsPv=lump*df(years);
+    return {start_date:new Date(start).toISOString().slice(0,10),years_to_start:years,eligible_pay:eligible,
+      annual_credit:eligible*Number(c.credit_pct)/100,annuity_pv:annuity,credits_total:credits,
+      credits_lump_sum:lump,credits_pv:creditsPv,total_pv:annuity+creditsPv,
+      annuity_value_at_retirement:annuity/df(years),schedule};
+  }
+  function pensionAlt(c) {
+    return pensionCalc({...c,credit_start_year:2026,interest_rate:0,include_bonus:true,
+      early_reduction:Math.min(100,Math.max(0,62-parseInt(c.start_age,10))*4)});
+  }
+  function syncPension() {
+    const p=STATE.payload && STATE.payload.portfolio;
+    if(!p || !p.pension_model)return null;
+    const pm=p.pension_model,c=pm.assumptions;
+    pm.result=pensionCalc(c);
+    pm.sensitivity=[4,5,6].map(r=>{const x=pensionCalc(c,r);return {discount_rate:r,annuity_pv:x.annuity_pv,credits_pv:x.credits_pv,total_pv:x.total_pv,credits_lump_sum:x.credits_lump_sum};});
+    const a=pensionAlt(c);
+    pm.public_plan_scenario={annuity_pv:a.annuity_pv,credits_total:a.credits_total,credits_lump_sum:a.credits_lump_sum,credits_pv:a.credits_pv,total_pv:a.total_pv};
+    return pm;
+  }
+  const penLink=(s)=>'<a href="'+esc(s.url)+'" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">'+esc(s.label)+'</a>';
+  function renderPensionHero() {
+    const old=$('pension-hero');if(old)old.remove();
+    const pm=syncPension();if(!pm)return;
+    const s=STATE.payload.portfolio.summary;
+    const base=STATE.includeVehicles?s.net_worth_incl_vehicles:s.net_worth_ex_vehicles;
+    const el=document.createElement('div');
+    el.id='pension-hero';el.className='pension-hero';
+    el.innerHTML='<div><span class="kpi-label">Estimated pension present value</span><strong>'+fmtUSD(pm.result.total_pv)+'</strong></div>'+
+      '<div><span class="kpi-label">Net worth including pension'+(STATE.includeVehicles?' and vehicles':'')+'</span><strong id="nw-with-pension">'+fmtUSD(base+pm.result.total_pv)+'</strong></div>'+
+      '<button type="button" class="btn-chip" id="pension-hero-link">View pension</button>';
+    $('kpi-grid').insertAdjacentElement('afterend',el);
+    $('pension-hero-link').addEventListener('click',()=>document.querySelector('[data-tab="pension"]').click());
+  }
+  function renderPension() {
+    const root=$('tab-pension');
+    const pm=syncPension();
+    if(!root)return;
+    if(!pm){root.innerHTML='<div class="card">No pension estimate available.</div>';return;}
+    const c=pm.assumptions;
+    const fields=[
+      ['monthly_benefit','Monthly annuity at start','$ / month',0,1000000,100],
+      ['start_age','Age payments start','years',45,75,1],
+      ['discount_rate','Flat discount rate','%',0,30,.01],
+      ['life_expectancy','Life expectancy (payments end)','age',45,120,.01],
+      ['cola','Annual cost-of-living increase','%',0,15,.1],
+      ['base_salary','Base salary','$ / year',0,10000000,1000],
+      ['bonus_pct','Annual bonus','% of base',0,500,1],
+      ['credit_pct','Annual pension credit','% of eligible pay',0,100,.5],
+      ['interest_rate','Interest credit rate','%',0,30,.1],
+      ['pay_growth','Annual pay growth','%',-10,20,.1],
+      ['credit_start_year','First credit year','year',2000,2070,1],
+      ['early_reduction','Reduction to credit lump sum','%',0,100,1]
+    ];
+    const input=(f)=>'<div class="edit-row"><label for="pen-'+f[0]+'" style="font-size:13px">'+esc(f[1])+'<div class="muted" style="font-size:11px">'+esc(f[2])+'</div></label><input id="pen-'+f[0]+'" type="number" inputmode="decimal" data-pen="'+f[0]+'" min="'+f[3]+'" max="'+f[4]+'" step="'+f[5]+'" value="'+esc(c[f[0]])+'"></div>';
+    root.innerHTML='<div id="pension-results"></div>'+
+      '<div class="card"><h2>Pension assumptions <span class="badge">Editable</span></h2>'+
+      '<p class="muted" style="margin-top:0">Changes recalculate immediately. To keep them, use Export Encrypted File below or in Edit &amp; Export.</p>'+
+      '<div class="edit-row pen-wide"><label for="pen-discount-mode">Discount method</label><select id="pen-discount-mode" class="pen-select"><option value="flat">Flat discount rate</option><option value="irs">IRS 417(e) segment rates</option></select></div>'+
+      input(fields[2])+
+      '<div id="pen-irs" style="margin:4px 0 8px">'+[0,1,2].map(i=>'<div class="edit-row"><label for="pen-irs-'+i+'">IRS segment '+(i+1)+' ('+['0–5 years','5–20 years','over 20 years'][i]+'), %</label><input id="pen-irs-'+i+'" type="number" inputmode="decimal" min="0" max="30" step=".01" data-pen-irs="'+i+'" value="'+esc(c.irs_rates[i])+'"></div>').join('')+'</div>'+
+      fields.filter((f,i)=>i<5&&i!==2).map(input).join('')+
+      '<h3 style="margin-top:18px">Additional credits</h3>'+
+      '<div class="edit-row pen-wide"><label for="pen-pay-basis">Eligible pay</label><select id="pen-pay-basis" class="pen-select"><option value="yes">Base salary + bonus</option><option value="no">Base salary only</option></select></div>'+
+      fields.slice(5).map(input).join('')+
+      '<div id="pen-error" class="lock-status error" style="text-align:left"></div>'+
+      '<div class="edit-actions"><button type="button" id="pen-reset" class="btn-ghost pen-btn">Reset pension assumptions</button><button type="button" id="pen-alt" class="btn-ghost pen-btn">Use public plan description</button><button type="button" id="pen-export" class="btn-ghost pen-btn">Export encrypted file</button></div>'+
+      '<div id="pen-export-status" class="lock-status" style="text-align:left"></div></div>'+
+      '<div class="card"><h2>Sources and notes</h2>'+pm.notes.map(n=>'<p class="muted">'+esc(n.text)+' '+(n.sources||[]).map(penLink).join(' · ')+'</p>').join('')+'</div>';
+
+    $('pen-discount-mode').value=c.discount_mode;
+    $('pen-pay-basis').value=c.include_bonus?'yes':'no';
+    const update=()=>{
+      let error='';
+      const next=JSON.parse(JSON.stringify(c));
+      for(const f of fields){
+        const el=$('pen-'+f[0]),v=Number(el.value);
+        if(el.value.trim()===''||!Number.isFinite(v)||v<f[3]||v>f[4]){error='Check "'+f[1]+'": enter a value from '+f[3]+' to '+f[4]+'.';break;}
+        if((f[0]==='start_age'||f[0]==='credit_start_year')&&!Number.isInteger(v)){error='Enter a whole number for "'+f[1]+'".';break;}
+        next[f[0]]=v;
+      }
+      if(!error&&next.life_expectancy<next.start_age)error='Life expectancy must be at least the starting age.';
+      next.discount_mode=$('pen-discount-mode').value;
+      next.include_bonus=$('pen-pay-basis').value==='yes';
+      for(let i=0;i<3&&!error;i++){
+        const el=$('pen-irs-'+i),v=Number(el.value);
+        if(el.value.trim()===''||!Number.isFinite(v)||v<0||v>30)error='Enter a segment rate from 0 to 30.';
+        else next.irs_rates[i]=v;
+      }
+      $('pen-error').textContent=error;
+      if(error)return;
+      pm.assumptions=next;
+      renderPensionResults();renderHero();
+    };
+    root.querySelectorAll('input,select').forEach(el=>el.addEventListener('input',update));
+    root.querySelectorAll('select').forEach(el=>el.addEventListener('change',update));
+    $('pen-reset').addEventListener('click',()=>{pm.assumptions=JSON.parse(JSON.stringify(pm.defaults));renderPension();renderHero();});
+    $('pen-alt').addEventListener('click',()=>{
+      const a=pm.assumptions;
+      Object.assign(a,{credit_start_year:2026,interest_rate:0,include_bonus:true,early_reduction:Math.min(100,Math.max(0,62-parseInt(a.start_age,10))*4)});
+      renderPension();renderHero();
+    });
+    $('pen-export').addEventListener('click',async()=>{
+      if($('pen-error').textContent){$('pen-export-status').textContent='Correct the highlighted assumption before exporting.';return;}
+      let pass=STATE.passphraseInMemory;
+      if(!pass){pass=window.prompt('Enter your vault passphrase to encrypt the exported file:');if(!pass)return;}
+      $('pen-export-status').textContent='Encrypting...';
+      try{
+        syncPension();
+        const v=await encryptPayload(STATE.payload,pass,600000);
+        const url=URL.createObjectURL(new Blob([JSON.stringify(v,null,2)],{type:'application/json'}));
+        const a=document.createElement('a');a.href=url;a.download='vault.enc.json';a.click();URL.revokeObjectURL(url);
+        $('pen-export-status').textContent='Downloaded encrypted vault.enc.json.';
+      }catch(e){$('pen-export-status').textContent='Encryption failed: '+e.message;}
+    });
+    renderPensionResults();
+  }
+  function renderPensionResults() {
+    const pm=syncPension();if(!pm)return;
+    const c=pm.assumptions,r=pm.result,s=STATE.payload.portfolio.summary;
+    const startLabel=new Date(r.start_date+'T12:00:00Z').toLocaleDateString('en-US',{month:'short',year:'numeric',timeZone:'UTC'});
+    const a=pm.public_plan_scenario;
+    $('pension-results').innerHTML='<div class="card"><h2>'+esc(pm.title)+' <span class="badge">Estimate · pre-tax</span></h2>'+
+      '<div class="hero-value" id="pension-total">'+fmtUSD(r.total_pv)+'</div><div class="muted">Total present value today. Payments start '+esc(startLabel)+' ('+r.years_to_start.toFixed(1)+' years from '+esc(c.valuation_date)+').</div>'+
+      '<div class="kpi-grid" style="margin-top:14px">'+
+      '<div class="kpi"><div class="kpi-label">Lifetime annuity, present value</div><div class="kpi-val" id="pension-annuity">'+fmtUSD(r.annuity_pv)+'</div><div class="kpi-sub">'+fmtUSD(r.annuity_value_at_retirement)+' value at age '+esc(c.start_age)+'</div></div>'+
+      '<div class="kpi"><div class="kpi-label">Credit lump sum at age '+esc(c.start_age)+'</div><div class="kpi-val" id="pension-lump">'+fmtUSD(r.credits_lump_sum)+'</div><div class="kpi-sub">'+fmtUSD(r.credits_total)+' sum of annual credits</div></div>'+
+      '<div class="kpi"><div class="kpi-label">Credits, present value</div><div class="kpi-val" id="pension-credits">'+fmtUSD(r.credits_pv)+'</div><div class="kpi-sub">'+fmtUSD(r.annual_credit)+'/yr on '+fmtUSD(r.eligible_pay)+' eligible pay</div></div>'+
+      '<div class="kpi"><div class="kpi-label">Discount method</div><div class="kpi-val" style="font-size:15px">'+(c.discount_mode==='irs'?'IRS segments':esc(c.discount_rate)+'% flat')+'</div><div class="kpi-sub">Paid through age '+esc(c.life_expectancy)+'</div></div></div></div>'+
+      '<div class="card"><h2>Sensitivity to discount rate</h2><table class="table-mini" id="pension-sensitivity"><thead><tr><th>Rate</th><th class="num">Annuity</th><th class="num">Credits</th><th class="num">Total PV</th></tr></thead><tbody>'+
+      pm.sensitivity.map(x=>'<tr><td>'+x.discount_rate+'%</td><td class="num">'+fmtUSD(x.annuity_pv)+'</td><td class="num">'+fmtUSD(x.credits_pv)+'</td><td class="num"><strong>'+fmtUSD(x.total_pv)+'</strong></td></tr>').join('')+
+      '</tbody></table></div>'+
+      '<div class="card"><h2>Net worth with and without pension</h2><table class="table-mini"><thead><tr><th></th><th class="num">Without pension</th><th class="num">With pension</th></tr></thead><tbody>'+
+      '<tr><td>Excluding vehicles</td><td class="num">'+fmtUSD(s.net_worth_ex_vehicles)+'</td><td class="num">'+fmtUSD(s.net_worth_ex_vehicles+r.total_pv)+'</td></tr>'+
+      '<tr><td>Including vehicles</td><td class="num">'+fmtUSD(s.net_worth_incl_vehicles)+'</td><td class="num">'+fmtUSD(s.net_worth_incl_vehicles+r.total_pv)+'</td></tr></tbody></table>'+
+      '<p class="muted">The headline net worth and allocation charts continue to exclude the pension.</p></div>'+
+      '<div class="card"><h2>Comparison: published plan description</h2><p class="muted" style="margin-top:0">'+esc(pm.public_comparison)+'</p>'+
+      '<table class="table-mini"><tbody><tr><td>Credit lump sum at age '+esc(c.start_age)+'</td><td class="num">'+fmtUSD(a.credits_lump_sum)+'</td></tr><tr><td>Credits, present value</td><td class="num">'+fmtUSD(a.credits_pv)+'</td></tr><tr><td>Total pension present value</td><td class="num"><strong>'+fmtUSD(a.total_pv)+'</strong></td></tr></tbody></table>'+
+      '<p class="muted" style="font-size:12px">Comparison only; not included above unless you apply it with "Use public plan description".</p></div>';
+  }
+  function appendPensionOverview() {
+    const pm=syncPension();if(!pm)return;
+    $('tab-overview').insertAdjacentHTML('beforeend','<div class="card"><h2>Pension present value <span class="badge">Excluded from headline</span></h2><div class="kpi-val">'+fmtUSD(pm.result.total_pv)+'</div><p class="muted">Annuity '+fmtUSD(pm.result.annuity_pv)+' + credits '+fmtUSD(pm.result.credits_pv)+'. Net worth including pension, excluding vehicles: <strong>'+fmtUSD(STATE.payload.portfolio.summary.net_worth_ex_vehicles+pm.result.total_pv)+'</strong>.</p><button type="button" class="btn-chip" id="pension-overview-link">Open pension details</button></div>');
+    $('pension-overview-link').addEventListener('click',()=>document.querySelector('[data-tab="pension"]').click());
+  }
+
+  function renderAllBase() { renderHero(); renderOverview(); renderAccounts(); renderConcentration(); renderAdvisor(); renderEditor(); renderPension(); }
+  function renderAll() { renderAllBase(); appendKidsCards(); appendPensionOverview(); }
   function bindUI() {
     $("toggle-vis").addEventListener("click", () => { const inp = $("passphrase-input"); const show = inp.type === "password"; inp.type = show ? "text" : "password"; $("toggle-vis").textContent = show ? "Hide" : "Show"; });
     $("lock-btn").addEventListener("click", lockVault);
