@@ -556,7 +556,7 @@
   }
 
   function renderAllBase() { renderHero(); renderOverview(); renderAccounts(); renderConcentration(); renderAdvisor(); renderEditor(); renderPension(); }
-  function renderAll() { renderAllBase(); appendKidsCards(); appendPensionOverview(); }
+  function renderAll() { renderAllBase(); appendKidsCards(); appendPensionOverview(); renderPlan55(); }
   function bindUI() {
     $("toggle-vis").addEventListener("click", () => { const inp = $("passphrase-input"); const show = inp.type === "password"; inp.type = show ? "text" : "password"; $("toggle-vis").textContent = show ? "Hide" : "Show"; });
     $("lock-btn").addEventListener("click", lockVault);
@@ -834,4 +834,82 @@
     originalPensionResults();
     renderConcentration();
   };
+
+  function renderPlan55() {
+    const root = $("tab-plan55");
+    const p55 = STATE.payload && STATE.payload.plan_to_55;
+    if (!root) return;
+    if (!p55) { root.innerHTML = '<div class="card">No retirement plan loaded.</div>'; return; }
+    const ed = p55.editable_defaults || {};
+    const nums = p55.numbers || {}, mc = nums.monte_carlo || {}, tgt = nums.targets_at_55 || {}, m = nums.mortgage || {}, col = nums.college || {};
+    const travelVal = Number(p55._travel ?? ed.extra_travel_real ?? 20000);
+    const hcVal = Number(p55._hc ?? ed.retiree_medical_real ?? 12000);
+    const dTravel = travelVal - Number(ed.extra_travel_real || 20000);
+    const dHc = hcVal - Number(ed.retiree_medical_real || 12000);
+    const adjReqPool = Math.max(0, Number(ed.base_required_pool_90 || 0) + dTravel * 15.5 + dHc * 8.5);
+    const projPool = Number(ed.projected_pool_55 || 0);
+    const surplus = projPool - adjReqPool;
+    const adjSuccess = Math.max(5, Math.min(99.5, Number(ed.base_success_55 || 0) - (dTravel / 10000) * 2.4 - (dHc / 10000) * 1.4));
+    const mcRows = [
+      ["Retire at 55 (Pay off mortgage)", mc.retire_55_payoff],
+      ["Retire at 55 (Carry mortgage)", mc.retire_55_carry],
+      ["Retire at 56 (Pay off mortgage)", mc.retire_56_payoff],
+      ["Retire at 57 (Pay off mortgage)", mc.retire_57_payoff],
+      ["Retire at 50 (Base)", mc.retire_50_base],
+      ["Retire at 50 (Stretch)", mc.retire_50_stretch],
+      ["-30% Crash at 54 (Protected)", mc.crash_30_protected],
+      ["-30% Crash at 54 (Unprotected)", mc.crash_30_unprotected],
+      ["Inflation 2.5% (Age 55 Payoff)", mc.inflation_2_5],
+      ["Inflation 3.0% (Age 55 Payoff)", mc.inflation_3_0],
+    ].filter(x => x[1]).map(([label, r]) =>
+      '<tr><td>' + esc(label) + '</td><td class="num"><strong>' + Number(r.success_rate_pct).toFixed(1) + '%</strong></td><td class="num">' + fmtUSD(r.median_at_retire) + '</td><td class="num">' + fmtUSD(r.median_at_95) + '</td></tr>'
+    ).join("");
+    const btcRows = (nums.btc_scenarios || []).map(b =>
+      '<tr><td>' + esc(b.scenario) + '</td><td class="num">' + fmtUSD(b.p10_at_55) + '</td><td class="num"><strong>' + fmtUSD(b.median_at_55) + '</strong></td><td class="num">' + fmtUSD(b.p90_at_55) + '</td></tr>'
+    ).join("");
+    const colRows = (col.kids || []).map(k =>
+      '<tr><td><strong>' + esc(k.name) + '</strong><div class="muted" style="font-size:11px">Starts ' + esc(k.start_year) + ' · Now ' + fmtUSD(k.current_529) + '</div></td><td class="num">' + fmtUSD(k.gap_no_bright_futures) + '<div class="muted" style="font-size:11px">' + fmtUSD(k.monthly_no_bright_futures) + '/mo</div></td><td class="num">' + fmtUSD(k.gap_with_fas_100) + '<div class="muted" style="font-size:11px">' + fmtUSD(k.monthly_with_fas_100) + '/mo</div></td></tr>'
+    ).join("");
+    const bulletsHtml = (p55.summary_10_bullets || []).map(b => '<li style="margin-bottom:8px;line-height:1.5">' + esc(b) + '</li>').join("");
+    const secHtml = (p55.sections || []).map((sec, idx) =>
+      '<details class="card"' + (idx < 3 ? ' open' : '') + '><summary style="cursor:pointer;font-weight:700;font-size:15px">' + esc(sec.title) + ' <span class="badge">' + esc(sec.badge || '') + '</span></summary><ul class="muted" style="padding-left:18px;margin:10px 0 0">' + (sec.bullets || []).map(x => '<li style="margin-bottom:7px;line-height:1.5">' + esc(x) + '</li>').join("") + '</ul></details>'
+    ).join("");
+    const roadHtml = (p55.roadmap || []).map(ph =>
+      '<div style="margin-bottom:14px"><h3>' + esc(ph.phase) + '</h3><ul class="muted" style="padding-left:18px;margin:4px 0 0">' + (ph.items || []).map(i => '<li style="margin-bottom:6px;line-height:1.45">' + esc(i) + '</li>').join("") + '</ul></div>'
+    ).join("");
+    const riskHtml = (p55.risks_and_triggers || []).map(rk =>
+      '<tr><td><strong>' + esc(rk.risk) + '</strong><div class="muted" style="font-size:11px">Trigger: ' + esc(rk.trigger) + '</div></td><td>' + esc(rk.action) + '</td></tr>'
+    ).join("");
+    const crit = p55.critique || {};
+    const critHtml = (crit.key_incorporations || []).map(x => '<li style="margin-bottom:6px">' + esc(x) + '</li>').join("");
+    const qHtml = (p55.open_questions || []).map(x => '<li style="margin-bottom:6px">' + esc(x) + '</li>').join("");
+    const srcHtml = (p55.sources || []).map(s => '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer" style="color:var(--accent)">' + esc(s.label) + '</a>').join(" · ");
+    root.innerHTML =
+      '<div class="disclaimer-box">' + esc(p55.disclaimer || '') + '</div>' +
+      '<div class="card"><h2>' + esc(p55.title || 'Plan to 55') + ' <span class="badge badge-live">' + adjSuccess.toFixed(1) + '% Success @ 55</span></h2>' +
+      '<div class="kpi-grid">' +
+      '<div class="kpi"><div class="kpi-label">Required Portfolio @ 55 (90%)</div><div class="kpi-val" id="p55-req">' + fmtUSD(adjReqPool) + '</div><div class="kpi-sub">Ex-core crypto &amp; 529s (today\x27s $)</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Projected Median @ 55</div><div class="kpi-val" id="p55-proj">' + fmtUSD(projPool) + '</div><div class="kpi-sub" id="p55-surplus">' + (surplus >= 0 ? '+' : '') + fmtUSD(surplus) + ' vs 90% target</div></div>' +
+      '<div class="kpi"><div class="kpi-label">Total NW @ 55 (Ex-Crypto)</div><div class="kpi-val">' + fmtUSD(projPool + Number(ed.home_equity_55 || 0)) + '</div><div class="kpi-sub">Incl. paid-off home</div></div>' +
+      '<div class="kpi"><div class="kpi-label">10,000-Path Success @ 55</div><div class="kpi-val" id="p55-prob">' + adjSuccess.toFixed(1) + '%</div><div class="kpi-sub">Planning horizon: age 95</div></div></div>' +
+      '<div style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border)"><h3>Interactive Assumptions (Today\x27s $)</h3>' +
+      '<div class="edit-row"><label for="p55-travel" style="font-size:13px">Extra travel budget, ages 55–75 ($/yr)</label><input id="p55-travel" type="number" min="0" max="150000" step="1000" value="' + travelVal + '"></div>' +
+      '<div class="edit-row"><label for="p55-hc" style="font-size:13px">Retiree medical premium, ages 55–65 ($/yr)</label><input id="p55-hc" type="number" min="0" max="60000" step="500" value="' + hcVal + '"></div></div></div>' +
+      '<div class="card"><h2>The Plan in 10 Bullets</h2><ol style="padding-left:20px;margin:0;font-size:13.5px">' + bulletsHtml + '</ol></div>' +
+      '<div class="card"><h2>Monte Carlo Simulation (10,000 Paths, Real $)</h2><table class="table-mini" id="p55-mc"><thead><tr><th>Scenario</th><th class="num">Success</th><th class="num">Med @ Ret</th><th class="num">Med @ 95</th></tr></thead><tbody>' + mcRows + '</tbody></table>' +
+      '<h3 style="margin-top:16px">Core Crypto Upside Scenarios (Untouchable in Base Plan)</h3><table class="table-mini"><thead><tr><th>Scenario (65% Vol)</th><th class="num">10th %ile</th><th class="num">Median @ 55</th><th class="num">90th %ile</th></tr></thead><tbody>' + btcRows + '</tbody></table></div>' +
+      '<div class="card"><h2>College Funding Summary</h2><table class="table-mini" id="p55-college"><thead><tr><th>Child</th><th class="num">Gap (No Merit)</th><th class="num">Gap (100% Tuition)</th></tr></thead><tbody>' + colRows + '</tbody></table></div>' +
+      secHtml +
+      '<div class="card"><h2>Action Roadmap</h2>' + roadHtml + '</div>' +
+      '<div class="card"><h2>Key Risks &amp; Review Triggers</h2><table class="table-mini"><thead><tr><th>Risk &amp; Trigger</th><th>Action</th></tr></thead><tbody>' + riskHtml + '</tbody></table></div>' +
+      '<div class="card"><h2>Advisor Critique Incorporations <span class="badge">Swarm cost $' + Number(crit.cost_usd || 0).toFixed(4) + '</span></h2><ul class="muted" style="padding-left:18px;margin:0">' + critHtml + '</ul><h3 style="margin-top:14px">Open Questions to Confirm</h3><ul class="muted" style="padding-left:18px;margin:4px 0 0">' + qHtml + '</ul><p class="muted" style="font-size:12px;margin-top:12px"><strong>Sources:</strong> ' + srcHtml + '</p></div>';
+    const onEdit = () => {
+      const tv = Number($("p55-travel").value), hv = Number($("p55-hc").value);
+      if (!Number.isFinite(tv) || tv < 0 || !Number.isFinite(hv) || hv < 0) return;
+      p55._travel = tv; p55._hc = hv;
+      renderPlan55();
+    };
+    $("p55-travel").addEventListener("change", onEdit);
+    $("p55-hc").addEventListener("change", onEdit);
+  }
 })();
