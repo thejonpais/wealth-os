@@ -1037,4 +1037,94 @@
     $("p55-travel").addEventListener("change", onEdit);
     $("p55-hc").addEventListener("change", onEdit);
   }
+  function nwHistoryHtml() {
+    const rows = ((STATE.payload && STATE.payload.nw_history) || []).slice().sort((a,b) => String(a.date).localeCompare(String(b.date)));
+    if (!rows.length) return "";
+    const series = [
+      {key:"net_worth_ex_vehicles", label:"Excluding vehicles", color:"#5eead4"},
+      {key:"net_worth_incl_vehicles", label:"Including vehicles", color:"#60a5fa"},
+      {key:"net_worth_incl_pension", label:"Including pension PV (excl. vehicles)", color:"#fbbf24"}
+    ];
+    const valid = v => v !== null && v !== undefined && Number.isFinite(Number(v));
+    const dateLabel = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", {month:"short",day:"numeric",year:"numeric",timeZone:"UTC"});
+    const shortDate = d => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", {month:"short",day:"numeric",timeZone:"UTC"});
+    const vals = [];
+    rows.forEach(r => series.forEach(s => { if (valid(r[s.key])) vals.push(Number(r[s.key])); }));
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    const pad = Math.max((hi-lo)*0.12, Math.abs(hi)*0.01, 1);
+    lo -= pad; hi += pad;
+    const W=720,H=260,L=94,R=24,T=16,B=38;
+    const t0=Date.parse(rows[0].date), t1=Date.parse(rows[rows.length-1].date);
+    const X = r => rows.length===1 || t1===t0 ? (L+W-R)/2 : L+(Date.parse(r.date)-t0)/(t1-t0)*(W-L-R);
+    const Y = v => T+(hi-Number(v))/(hi-lo)*(H-T-B);
+    const compact = v => "$"+(v/1e6).toFixed(2)+"M";
+    let svg="";
+    if (vals.length) {
+      for(let i=0;i<=4;i++){
+        const v=lo+(hi-lo)*i/4, y=Y(v).toFixed(1);
+        svg += '<line x1="'+L+'" x2="'+(W-R)+'" y1="'+y+'" y2="'+y+'" stroke="rgba(255,255,255,.12)"/><text x="'+(L-10)+'" y="'+y+'" dy="4" text-anchor="end">'+compact(v)+'</text>';
+      }
+      const labelIdx = new Set();
+      const count=Math.min(rows.length,6);
+      for(let i=0;i<count;i++) labelIdx.add(count===1?0:Math.round(i*(rows.length-1)/(count-1)));
+      labelIdx.forEach(i=>{
+        const x=X(rows[i]);
+        const anchor=rows.length>1 && i===0 ? "start" : rows.length>1 && i===rows.length-1 ? "end" : "middle";
+        svg += '<text x="'+x.toFixed(1)+'" y="'+(H-12)+'" text-anchor="'+anchor+'">'+esc(shortDate(rows[i].date))+'</text>';
+      });
+      series.forEach(s=>{
+        let segments=[], current=[];
+        rows.forEach(r=>{
+          if(valid(r[s.key])) current.push(X(r).toFixed(1)+","+Y(r[s.key]).toFixed(1));
+          else if(current.length){segments.push(current);current=[];}
+        });
+        if(current.length)segments.push(current);
+        segments.forEach(seg=>{svg+='<polyline points="'+seg.join(" ")+'" fill="none" stroke="'+s.color+'" stroke-width="2.5" stroke-linejoin="round"/>';});
+        rows.forEach(r=>{
+          if(valid(r[s.key])) svg+='<circle cx="'+X(r).toFixed(1)+'" cy="'+Y(r[s.key]).toFixed(1)+'" r="4" fill="'+s.color+'"><title>'+esc(dateLabel(r.date)+" · "+s.label+": "+fmtUSD(r[s.key]))+'</title></circle>';
+        });
+      });
+    }
+    const first=rows[0], last=rows[rows.length-1];
+    const delta=Number(last.net_worth_ex_vehicles)-Number(first.net_worth_ex_vehicles);
+    const change=rows.length>1 ? '<p class="muted nw-history-change">'+(delta>=0?"+":"−")+fmtUSD(Math.abs(delta))+' excluding vehicles since '+esc(dateLabel(first.date))+'.</p>' : "";
+    const cols=[
+      ["Net worth excl. vehicles","net_worth_ex_vehicles"],
+      ["Net worth incl. vehicles","net_worth_incl_vehicles"],
+      ["Net worth incl. pension PV","net_worth_incl_pension"],
+      ["Total cash","cash_total"],
+      ["US-accessible cash","cash_us_accessible"],
+      ["BTC price","btc_price"],
+      ["BTC value","btc_value"],
+      ["Crypto look-through","crypto_lookthrough_pct"],
+      ["529 total","college_529_total"],
+      ["Mortgage","mortgage_balance"]
+    ];
+    const cell=(r,k)=>{
+      const v=r[k];
+      if(!valid(v))return "—";
+      if(k==="crypto_lookthrough_pct")return Number(v).toFixed(1)+"%";
+      if(k==="btc_price")return fmtUSD2(v);
+      return fmtUSD(v);
+    };
+    const recent=rows.slice().reverse();
+    const metrics=[...cols];
+    const table='<div class="nw-history-scroll" tabindex="0" role="region" aria-label="Net worth history table"><table class="table-mini nw-history-table"><thead><tr><th scope="col">Metric</th>'+
+      recent.map(r=>'<th scope="col" class="num">'+esc(dateLabel(r.date))+'</th>').join("")+'</tr></thead><tbody>'+
+      metrics.map(c=>'<tr><th scope="row">'+esc(c[0])+'</th>'+recent.map(r=>'<td class="num">'+cell(r,c[1])+'</td>').join("")+'</tr>').join("")+
+      '<tr><th scope="row">Note</th>'+recent.map(r=>'<td class="nw-history-note">'+esc(r.note||"")+'</td>').join("")+'</tr>'+
+      '</tbody></table></div>';
+    return '<div class="card" id="nw-history"><h2>Net worth over time <span class="badge">'+rows.length+(rows.length===1?" snapshot":" snapshots")+'</span></h2>'+
+      change+'<div class="nw-history-legend">'+series.map(s=>'<span><i style="background:'+s.color+'"></i>'+esc(s.label)+'</span>').join("")+'</div>'+
+      '<svg class="nw-history-chart" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="Line chart of recorded net worth over time">'+svg+'</svg>'+table+
+      '<p class="muted nw-history-foot">One recorded snapshot per day; the latest refresh replaces an earlier one from the same day. Pension value is added to net worth excluding vehicles. Crypto look-through is a percentage of investable assets. History begins with the first retained recording.</p></div>';
+  }
+  const overviewBeforeNwHistory=renderOverview;
+  renderOverview=function(){
+    overviewBeforeNwHistory();
+    const root=$("tab-overview");
+    const grid=root.querySelector(".grid-2");
+    if(grid)grid.insertAdjacentHTML("afterend",nwHistoryHtml());
+    else root.insertAdjacentHTML("beforeend",nwHistoryHtml());
+  };
 })();

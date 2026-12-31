@@ -477,3 +477,28 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(94, 234, 2
   #p55-housing tbody td:first-child { grid-column: 1 / -1; font-size: 13px; }
   #p55-housing .loc-mobile-label { display: block; color: var(--muted); font-size: 10px; }
 }
+
+/* Net worth history */
+.nw-history-change { margin-bottom: 12px; }
+.nw-history-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+.nw-history-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.nw-history-legend i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; }
+.nw-history-chart { display: block; width: 100%; height: auto; margin-bottom: 14px; }
+.nw-history-chart text { fill: var(--muted); font-size: 12px; }
+.nw-history-scroll { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.nw-history-table { width: 100%; }
+.nw-history-table th, .nw-history-table td { padding: 9px 8px; vertical-align: top; }
+.nw-history-table td.num { white-space: nowrap; }
+.nw-history-table tbody th { text-align: left; white-space: nowrap; }
+.nw-history-note { min-width: 130px; line-height: 1.4; } .nw-history-table thead th { min-width: 90px; }
+.nw-history-foot { margin: 12px 0 0; font-size: 12px; }
+@media (max-width: 600px) { .nw-history-chart text { font-size: 22px; font-weight: 600; } }
+
+@media (max-width: 600px) {
+  #nw-history .nw-history-table th,
+  #nw-history .nw-history-table td { padding: 8px 4px; font-size: 12px; }
+  #nw-history .nw-history-table tbody th { white-space: normal; }
+  #nw-history .nw-history-note { min-width: 105px; overflow-wrap: anywhere; }
+  #nw-history .nw-history-table thead th { min-width: 80px; }
+  #nw-history .nw-history-chart text { font-size: 18px; }
+}
