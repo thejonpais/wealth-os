@@ -934,13 +934,13 @@
       refi: [r[0].monthly, 'from ' + h.refi.date],
       downsize: [h.downsize.new_monthly_payment, 'on new loan, today\'s $'],
       combo: [h.combo.new_monthly_payment, 'on new loan after downsizing, today\'s $'],
-      downsize_cash: [0, 'no mortgage after downsizing']
+      downsize_cash: h.downsize_cash.new_mortgage > 0 ? [h.downsize_cash.new_monthly_payment, "small funding gap; modeled new loan, today's dollars"] : [0, "no mortgage after downsizing"]
     };
     const rows = Object.keys(h.scenarios).map(k => {
       const s = h.scenarios[k], v = s.runs;
       const freed = h.downsize_by_age[k] ? h.downsize_by_age[k]['55'].freed_equity : null;
       const pay = monthly[k] || [0, ''];
-      return '<tr data-housing="' + esc(k) + '"><td><strong>' + esc(s.name) + '</strong></td>' +
+      return '<tr data-housing="' + esc(k) + '"><td><strong>' + esc(k === 'downsize_cash' && h.downsize_cash.new_mortgage > 0 ? s.name.replace(', all cash', ', mostly cash') : s.name) + '</strong></td>' +
         cell('Success at 55 / 56 / 57', '<strong>' + pct(v['55'].success_rate_pct) + '</strong> / ' + pct(v['56'].success_rate_pct) + ' / ' + pct(v['57'].success_rate_pct)) +
         cell('Projected at 55', fmtUSD(v['55'].median_at_retire)) +
         cell('Required at 55', fmtUSD(s.required_at_55)) +
